@@ -3111,6 +3111,15 @@
                                             </StackPanel>
                                         </Border>
                                     </Grid>
+                                    <Grid Margin="0,0,0,6">
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="关闭窗口时最小化到系统托盘" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                            <TextBlock Text="后台保持播放，点击托盘图标恢复" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="ChkMinimizeToTray" HorizontalAlignment="Right" IsChecked="True"
+                                                  Style="{StaticResource MinimalToggleSwitchStyle}"
+                                                  Checked="TrayOption_Changed" Unchecked="TrayOption_Changed"/>
+                                    </Grid>
                                     <TextBlock Text="BASS 48kHz Float32 · 0ms 无缝连播" HorizontalAlignment="Right" FontSize="11"
                                                Foreground="{DynamicResource ThemeAccentBrush}" FontWeight="Medium"/>
                                 </StackPanel>

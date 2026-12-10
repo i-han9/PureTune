@@ -68,10 +68,16 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _fullscreenWatchTimer;
     private readonly char[] _fgClassBuf = new char[64];
     private bool _isOccludedByFullscreenApp;
-    private bool _isInLowPowerBackground;
+    private volatile bool _isInLowPowerBackground;
+    private bool _isEcoQoSEnabled;
+    private CancellationTokenSource? _backgroundTrimCts;
+    private long _lastBackgroundTrimTicks;
     private DateTime _lastUserInputUtc = DateTime.UtcNow;
     private DateTime _lastIdleTrimUtc = DateTime.MinValue;
     private AppSettings _settings = new();
+    private bool _isExplicitExit;
+    private bool _isHiddenToTray;
+    private TrayIconService? _trayIcon;
     private AmbientPalette _lastCoverPalette = new();
     private bool _initializingSettings = true;
 
@@ -228,7 +234,25 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) =>
         {
             if (PresentationSource.FromVisual(this) is HwndSource src)
+            {
                 src.AddHook(WndProcHook);
+                try
+                {
+                    // HWND 重建会再次触发 SourceInitialized，旧托盘条目与 HICON 必须先释放。
+                    _trayIcon?.Dispose();
+                    _trayIcon = null;
+
+                    var tray = new TrayIconService(src.Handle);
+                    tray.ShowRequested += () => Dispatcher.BeginInvoke(new Action(() => RestoreFromTray()));
+                    tray.TogglePlayPauseRequested += () => Dispatcher.BeginInvoke(new Action(() => PlayPauseBtn_Click(this, new RoutedEventArgs())));
+                    tray.PreviousTrackRequested += () => Dispatcher.BeginInvoke(new Action(() => PrevBtn_Click(this, new RoutedEventArgs())));
+                    tray.NextTrackRequested += () => Dispatcher.BeginInvoke(new Action(() => NextBtn_Click(this, new RoutedEventArgs())));
+                    tray.ExitRequested += () => Dispatcher.BeginInvoke(new Action(() => RequestExplicitExit()));
+                    tray.UpdateTooltip("PureTune");
+                    _trayIcon = tray;
+                }
+                catch { }
+            }
         };
 
         SearchBox.TextChanged += async (_, _) =>
@@ -243,6 +267,7 @@ public partial class MainWindow : Window
         _player.TrackChanged += OnTrackChanged;
         _player.TrackFinished += OnTrackFinished;
         _player.PlayStateChanged += OnPlayStateChanged;
+        _player.FadeOutCompleted += UpdateEcoQoSState;
         _player.PositionUpdated += OnPositionUpdated;
         _player.PlaybackError += msg => Dispatcher.Invoke(() => ShowToast($"播放失败：{msg}"));
         _player.RequestPlayTrack += track => Dispatcher.Invoke(async () => await PlayTrackAsync(track));
@@ -308,6 +333,7 @@ public partial class MainWindow : Window
         _settings.UltraLowMemoryMode = false;
         _settings.EnableAmbientMotion = true;
         ChkLyricBlur.IsChecked = _settings.EnableLyricBlur;
+        ChkMinimizeToTray.IsChecked = _settings.MinimizeToTrayOnClose;
         DesktopLyricsToggleBtn.Visibility = Visibility.Visible;
         UpdateDesktopLyricsToggleVisual();
 
@@ -4599,9 +4625,20 @@ public partial class MainWindow : Window
         Title = $"{track.Name} - {track.Artists} | PureTune";
 
         // Smooth text fade transition on track switch
-        var fade = new DoubleAnimation(0.25, 1.0, TimeSpan.FromMilliseconds(260));
-        MiniTitleText.BeginAnimation(OpacityProperty, fade);
-        BigTitleText.BeginAnimation(OpacityProperty, fade);
+        if (_isInLowPowerBackground)
+        {
+            MiniTitleText.BeginAnimation(OpacityProperty, null);
+            BigTitleText.BeginAnimation(OpacityProperty, null);
+            MiniTitleText.Opacity = 1.0;
+            BigTitleText.Opacity = 1.0;
+            ScheduleBackgroundTrim(TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(60));
+        }
+        else
+        {
+            var fade = new DoubleAnimation(0.25, 1.0, TimeSpan.FromMilliseconds(260));
+            MiniTitleText.BeginAnimation(OpacityProperty, fade);
+            BigTitleText.BeginAnimation(OpacityProperty, fade);
+        }
 
         _desktopLyricIndex = -1;
         if (_desktopLyricsWindow?.IsVisible == true)
@@ -4609,6 +4646,7 @@ public partial class MainWindow : Window
             _desktopLyricsWindow.SetLyricsList([], track);
             _desktopLyricsWindow.UpdateActiveLine(-1, null);
         }
+        UpdateTrayTooltip();
     }
 
     private void OnPlayStateChanged(bool isPlaying)
@@ -4625,7 +4663,7 @@ public partial class MainWindow : Window
 
         // Apple Music signature artwork spring scale on play/pause (skip hidden animation clock when lyrics view is closed)
         var targetScale = isPlaying ? 1.0 : 0.90;
-        if (_isLyricsViewOpen)
+        if (_isLyricsViewOpen && !_isInLowPowerBackground)
         {
             var anim = new DoubleAnimation(targetScale, TimeSpan.FromMilliseconds(420))
             {
@@ -4643,11 +4681,13 @@ public partial class MainWindow : Window
             BigCoverScale.ScaleX = targetScale;
             BigCoverScale.ScaleY = targetScale;
         }
+        UpdateTrayTooltip();
+        UpdateEcoQoSState();
     }
 
     private void OnPositionUpdated(TimeSpan pos, TimeSpan dur)
     {
-        if (WindowState == WindowState.Minimized)
+        if (_isHiddenToTray || WindowState == WindowState.Minimized || _isInLowPowerBackground)
         {
             if (_desktopLyricsWindow?.IsVisible == true)
                 UpdateDesktopLyricPosition(pos);
@@ -5809,6 +5849,12 @@ public partial class MainWindow : Window
 
     private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (_trayIcon?.ProcessWndProc(hwnd, msg, wParam, lParam) == true)
+        {
+            handled = true;
+            return IntPtr.Zero;
+        }
+
         const int WM_ENTERSIZEMOVE = 0x0231;
         const int WM_EXITSIZEMOVE = 0x0232;
 
@@ -5823,6 +5869,56 @@ public partial class MainWindow : Window
             ResumeAmbientMotion();
         }
         return IntPtr.Zero;
+    }
+
+    public void RestoreFromTray()
+    {
+        try
+        {
+            _isHiddenToTray = false;
+            ShowInTaskbar = true;
+            Show();
+            if (WindowState == WindowState.Minimized)
+                WindowState = WindowState.Normal;
+            Activate();
+            Topmost = true;
+            Topmost = false;
+            Focus();
+            _isOccludedByFullscreenApp = false;
+            UpdateLowPowerBackgroundState();
+            UpdateEcoQoSState();
+        }
+        catch { }
+    }
+
+    public void RequestSystemExit()
+    {
+        _isExplicitExit = true;
+        Close();
+    }
+
+    public void RequestExplicitExit()
+    {
+        _isExplicitExit = true;
+        Close();
+    }
+
+    private void HideToTray()
+    {
+        if (_isHiddenToTray)
+            return;
+
+        _isHiddenToTray = true;
+        ShowInTaskbar = false;
+        Hide();
+        UpdateLowPowerBackgroundState();
+        UpdateEcoQoSState();
+    }
+
+    private void UpdateTrayTooltip()
+    {
+        _trayIcon?.UpdateTooltip(_player.CurrentTrack is { } t ? $"PureTune - {t.Name}" : "PureTune");
+        _trayIcon?.SetPlaybackState(_player.IsPlaying);
     }
 
     /// <summary>
@@ -5956,12 +6052,17 @@ public partial class MainWindow : Window
 
     private void UpdateLowPowerBackgroundState()
     {
-        bool shouldSleep = WindowState == WindowState.Minimized || _isOccludedByFullscreenApp;
+        bool isWindowHiddenOrMinimized = _isHiddenToTray || WindowState == WindowState.Minimized;
+        bool shouldSleep = isWindowHiddenOrMinimized || _isOccludedByFullscreenApp;
+        bool showDesktopLyrics = IsDesktopLyricsEnabled;
+
+        if (shouldSleep && _isInLowPowerBackground && isWindowHiddenOrMinimized)
+            _fullscreenWatchTimer.Stop();
+
         if (shouldSleep == _isInLowPowerBackground)
             return;
 
         _isInLowPowerBackground = shouldSleep;
-        bool showDesktopLyrics = IsDesktopLyricsEnabled;
 
         // 统一游戏/全屏/最小化后台低功耗模式：挂起 50ms UI tick、停止全部渲染与动效、释放闲置内存，音频无缝继续播放
         _player.SetBackgroundMode(shouldSleep, keepLyricTicks: shouldSleep && showDesktopLyrics);
@@ -5972,6 +6073,9 @@ public partial class MainWindow : Window
             StopCoverRhythm();
             PauseAmbientMotion();
             _idleTrimTimer.Stop();
+            _idleHideTimer.Stop();
+            if (isWindowHiddenOrMinimized)
+                _fullscreenWatchTimer.Stop();
 
             // 隐藏底层主壳体，彻底阻断隐藏态下 VisualBrush + BlurEffect + 均衡器重绘（CPU 压至 ~0.1%-0.3%）
             MainShellGrid.Visibility = Visibility.Hidden;
@@ -5987,19 +6091,22 @@ public partial class MainWindow : Window
             LyricsMeshImage2.Source = null;
             if (!showDesktopLyrics)
                 ReleaseLyricsCache();
-            else if (WindowState == WindowState.Minimized)
+            else if (isWindowHiddenOrMinimized)
                 ShowDesktopLyricsWindow();
 
-            _memoryTrimTimer.Interval = TimeSpan.FromSeconds(15);
-            TrimIdleMemory(trimWorkingSet: true);
+            _memoryTrimTimer.Stop();
+            ScheduleBackgroundTrim(TimeSpan.FromSeconds(2), TimeSpan.Zero);
         }
         else
         {
+            CancelBackgroundTrim();
             MainShellGrid.Visibility = _isLyricsViewOpen ? Visibility.Hidden : Visibility.Visible;
             if (showDesktopLyrics && _desktopLyricsWindow?.IsVisible == true)
                 _desktopLyricsWindow.EnsureTopmostNoActivate();
             _idleTrimTimer.Start();
+            _fullscreenWatchTimer.Start();
             _memoryTrimTimer.Interval = TimeSpan.FromSeconds(45);
+            _memoryTrimTimer.Start();
             UpdateFullscreenProportions();
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateGlassBackdropRects);
             ResumeAmbientMotion();
@@ -6008,6 +6115,51 @@ public partial class MainWindow : Window
             ReloadLyricsIfReleased();
             if (_player.CurrentTrack is TrackItem currentTrack && BigCoverImage.Source == null)
                 _ = LoadArtworkAndAmbientAsync(currentTrack, _playTrackCts?.Token ?? CancellationToken.None);
+        }
+    }
+
+    private void ScheduleBackgroundTrim(TimeSpan delay, TimeSpan minInterval)
+    {
+        long lastTicks = Interlocked.Read(ref _lastBackgroundTrimTicks);
+        if (DateTime.UtcNow - new DateTime(lastTicks, DateTimeKind.Utc) < minInterval)
+            return;
+
+        var previous = _backgroundTrimCts;
+        _backgroundTrimCts = new CancellationTokenSource();
+        var token = _backgroundTrimCts.Token;
+        try { previous?.Cancel(); previous?.Dispose(); } catch { }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delay, token);
+                if (token.IsCancellationRequested || !_isInLowPowerBackground)
+                    return;
+                Interlocked.Exchange(ref _lastBackgroundTrimTicks, DateTime.UtcNow.Ticks);
+                TrimIdleMemory(trimWorkingSet: true);
+            }
+            catch { }
+        }, token);
+    }
+
+    private void CancelBackgroundTrim()
+    {
+        var cts = _backgroundTrimCts;
+        _backgroundTrimCts = null;
+        try { cts?.Cancel(); cts?.Dispose(); } catch { }
+    }
+
+    private void UpdateEcoQoSState()
+    {
+        bool shouldEnableEco = _isHiddenToTray && !_player.IsPlaying && !_player.IsFadingOut;
+        if (shouldEnableEco == _isEcoQoSEnabled)
+            return;
+
+        if (ProcessPowerHelper.TrySetEcoQoS(shouldEnableEco))
+        {
+            _isEcoQoSEnabled = shouldEnableEco;
+            DiagnosticLogger.Info("Power", $"EcoQoS {(shouldEnableEco ? "enabled" : "disabled")}");
         }
     }
 
@@ -6024,17 +6176,12 @@ public partial class MainWindow : Window
         AppSettingsService.Save(_settings);
 
         if (enabled)
-        {
             ShowDesktopLyricsWindow();
-            if (WindowState == WindowState.Minimized)
-                _player.SetBackgroundMode(true, keepLyricTicks: true);
-        }
         else
-        {
             HideDesktopLyricsWindow();
-            if (WindowState == WindowState.Minimized)
-                _player.SetBackgroundMode(true, keepLyricTicks: false);
-        }
+
+        if (_isHiddenToTray || WindowState == WindowState.Minimized || _isInLowPowerBackground)
+            _player.SetBackgroundMode(true, keepLyricTicks: enabled);
 
         UpdateDesktopLyricsToggleVisual();
         if (showToast)
@@ -6128,9 +6275,16 @@ public partial class MainWindow : Window
             _desktopLyricsWindow.ClickThroughRequested += () => SetDesktopLyricsClickThrough(true, showToast: false);
             _desktopLyricsWindow.RestoreMainRequested += () =>
             {
-                if (WindowState == WindowState.Minimized)
-                    WindowState = WindowState.Normal;
-                Activate();
+                if (_isHiddenToTray)
+                {
+                    RestoreFromTray();
+                }
+                else
+                {
+                    if (WindowState == WindowState.Minimized)
+                        WindowState = WindowState.Normal;
+                    Activate();
+                }
                 _desktopLyricsWindow?.EnsureTopmostNoActivate();
             };
             _desktopLyricsWindow.HideRequested += () =>
@@ -6734,6 +6888,13 @@ public partial class MainWindow : Window
         RefreshLiveMemoryLabel();
     }
 
+    private void TrayOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializingSettings) return;
+        _settings.MinimizeToTrayOnClose = ChkMinimizeToTray.IsChecked == true;
+        AppSettingsService.Save(_settings);
+    }
+
     private void FpsPreset_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement fe && fe.Tag is string s && int.TryParse(s, out int fps))
@@ -6854,6 +7015,15 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        if (!_isExplicitExit && _settings.MinimizeToTrayOnClose)
+        {
+            e.Cancel = true;
+            HideToTray();
+            return;
+        }
+
+        try { _trayIcon?.Dispose(); _trayIcon = null; } catch { }
+
         // 关窗前的最后一次“收听上报”必须在后台线程发起并稍等片刻：
         // 以前是先 fire-and-forget 再 Dispose HttpClient，请求会被直接取消，记录静默丢失。
         try
@@ -6876,6 +7046,9 @@ public partial class MainWindow : Window
         _playTrackCts?.Dispose();
         _filterCts?.Cancel();
         _filterCts?.Dispose();
+        CancelBackgroundTrim();
+        if (_isEcoQoSEnabled && ProcessPowerHelper.TrySetEcoQoS(false))
+            _isEcoQoSEnabled = false;
         _memoryTrimTimer.Stop();
         _idleTrimTimer.Stop();
         _fullscreenWatchTimer.Stop();
@@ -6889,6 +7062,7 @@ public partial class MainWindow : Window
         _api.Dispose();
         _imageCache.Dispose();
         _qq.Dispose();
+        Dispatcher.BeginInvoke(new Action(() => Application.Current?.Shutdown()));
     }
 
     /// <summary>

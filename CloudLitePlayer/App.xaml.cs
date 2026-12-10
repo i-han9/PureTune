@@ -16,6 +16,7 @@ public partial class App : Application
     private static readonly string CrashLogPath = Path.Combine(AppDataDir, "crash.log");
 
     private DateTime _lastNotifyUtc = DateTime.MinValue;
+    private SingleInstanceService? _singleInstance;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -38,9 +39,43 @@ public partial class App : Application
             exeName.Contains("安装包", StringComparison.OrdinalIgnoreCase) ||
             exeName.Contains("Setup", StringComparison.OrdinalIgnoreCase);
 
+        if (!isInstallerMode)
+        {
+            if (!SingleInstanceService.TryAcquire(out _singleInstance))
+            {
+                Shutdown(0);
+                return;
+            }
+
+            if (_singleInstance != null)
+            {
+                _singleInstance.ActivateRequested += () => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (MainWindow is MainWindow main)
+                        main.RestoreFromTray();
+                }));
+                _singleInstance.StartListening();
+            }
+
+            SessionEnding += (_, args) =>
+            {
+                try
+                {
+                    if (MainWindow is MainWindow main) main.RequestSystemExit();
+                }
+                catch { }
+            };
+        }
+
         Window startWindow = isInstallerMode ? new InstallerWindow() : new MainWindow();
         MainWindow = startWindow;
         startWindow.Show();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try { _singleInstance?.Dispose(); } catch { }
+        base.OnExit(e);
     }
 
     /// <summary>

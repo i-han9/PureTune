@@ -16,6 +16,7 @@ public class AppSettings
     public AudioQuality Quality { get; set; } = AudioQuality.ExHigh;
     public AudioQuality QQQuality { get; set; } = AudioQuality.ExHigh;
     public bool ShowLyricsTranslation { get; set; } = true;
+    public bool MinimizeToTrayOnClose { get; set; } = true;
 
     // 桌面顶层歌词设置（特调版默认最小化自动开启；标准版默认关闭）
     public bool? DesktopLyricsOnMinimize { get; set; }

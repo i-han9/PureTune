@@ -66,6 +66,7 @@ public class AudioPlayerService : IDisposable
     public event Action<TrackItem>? TrackChanged;
     public event Action<TrackItem, int>? TrackFinished;
     public event Action<bool>? PlayStateChanged;
+    public event Action? FadeOutCompleted;
     public event Action<TimeSpan, TimeSpan>? PositionUpdated;
     public event Action<string>? PlaybackError;
     public event Action<TrackItem>? RequestPlayTrack;
@@ -216,11 +217,11 @@ public class AudioPlayerService : IDisposable
 
     public void StopImmediatelyForSwitch()
     {
+        IsPlaying = false;
         CancelFadeOut();
         _pendingSeekTarget = null;
         _playCts?.Cancel();
         _engine.SilenceAndDetachCurrent();
-        IsPlaying = false;
         _timer.Stop();
         PlayStateChanged?.Invoke(false);
         PositionUpdated?.Invoke(TimeSpan.Zero, TimeSpan.Zero);
@@ -248,6 +249,7 @@ public class AudioPlayerService : IDisposable
 
     public void PlayUrl(TrackItem track, string url, bool isLocalFile = false, int fadeInMs = 0)
     {
+        IsPlaying = true;
         CancelFadeOut();
         _pendingSeekTarget = null;
         _prefetchTriggeredForTrackId = 0;
@@ -272,7 +274,6 @@ public class AudioPlayerService : IDisposable
         var ct = _playCts.Token;
 
         _engine.Volume = fadeInMs > 0 ? 0.0 : _targetVolume;
-        IsPlaying = true;
         _timer.Start();
 
         PositionUpdated?.Invoke(TimeSpan.Zero, TimeSpan.FromMilliseconds(track.DurationMs));
@@ -322,8 +323,8 @@ public class AudioPlayerService : IDisposable
 
         if (IsFadingOut)
         {
-            CancelFadeOut();
             IsPlaying = true;
+            CancelFadeOut();
             _engine.Resume();
             _timer.Start();
             PlayStateChanged?.Invoke(true);
@@ -335,11 +336,17 @@ public class AudioPlayerService : IDisposable
         {
             IsPlaying = false;
             _timer.Stop();
-            PlayStateChanged?.Invoke(false);
             if (PauseFadeMs <= 0)
+            {
+                PlayStateChanged?.Invoke(false);
                 _engine.Pause();
+            }
             else
+            {
+                IsFadingOut = true;
+                PlayStateChanged?.Invoke(false);
                 _ = FadeOutAndPauseAsync(PauseFadeMs);
+            }
         }
         else
         {
@@ -362,9 +369,10 @@ public class AudioPlayerService : IDisposable
 
     private async Task FadeOutAndPauseAsync(int durationMs)
     {
-        CancelFadeOut();
-        _fadeCts = new CancellationTokenSource();
-        var ct = _fadeCts.Token;
+        CancelFadeOut(notify: false);
+        var cts = new CancellationTokenSource();
+        _fadeCts = cts;
+        var ct = cts.Token;
         IsFadingOut = true;
 
         double startVol = _engine.Volume;
@@ -388,13 +396,19 @@ public class AudioPlayerService : IDisposable
         catch (OperationCanceledException) { }
         finally
         {
-            IsFadingOut = false;
+            if (ReferenceEquals(_fadeCts, cts))
+            {
+                _fadeCts = null;
+                cts.Dispose();
+                IsFadingOut = false;
+                NotifyFadeOutCompleted();
+            }
         }
     }
 
     private async Task FadeInAsync(int durationMs)
     {
-        CancelFadeOut();
+        CancelFadeOut(notify: false);
         _fadeCts = new CancellationTokenSource();
         var ct = _fadeCts.Token;
 
@@ -416,12 +430,27 @@ public class AudioPlayerService : IDisposable
         catch (OperationCanceledException) { }
     }
 
-    private void CancelFadeOut()
+    private void CancelFadeOut(bool notify = true)
     {
-        _fadeCts?.Cancel();
-        _fadeCts?.Dispose();
+        bool wasFadingOut = IsFadingOut;
+        var cts = _fadeCts;
         _fadeCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
         IsFadingOut = false;
+        if (notify && wasFadingOut)
+            NotifyFadeOutCompleted();
+    }
+
+    private void NotifyFadeOutCompleted()
+    {
+        if (_dispatcher.CheckAccess())
+            FadeOutCompleted?.Invoke();
+        else
+            _dispatcher.BeginInvoke(() => FadeOutCompleted?.Invoke());
     }
 
     public void Seek(TimeSpan position)
@@ -489,6 +518,7 @@ public class AudioPlayerService : IDisposable
 
     public void SwitchQualityKeepingPosition(TrackItem track, string url, TimeSpan position, bool wasPlaying, bool isLocalFile = false)
     {
+        IsPlaying = wasPlaying;
         CancelFadeOut();
         _playCts?.Cancel();
         _playCts?.Dispose();
@@ -498,7 +528,6 @@ public class AudioPlayerService : IDisposable
         _engine.ClearPreload();
         _prefetchTriggeredForTrackId = 0;
         _engine.Volume = wasPlaying ? _targetVolume : 0.0;
-        IsPlaying = wasPlaying;
         if (wasPlaying) _timer.Start(); else _timer.Stop();
         PlayStateChanged?.Invoke(wasPlaying);
 
@@ -511,7 +540,7 @@ public class AudioPlayerService : IDisposable
 
     public void Dispose()
     {
-        CancelFadeOut();
+        CancelFadeOut(notify: false);
         _playCts?.Cancel();
         _playCts?.Dispose();
         _preloadCts?.Cancel();
