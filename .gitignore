@@ -1,0 +1,15 @@
+## Build output
+bin/
+obj/
+dist/
+release/
+
+## Visual Studio / Rider
+.vs/
+.idea/
+*.user
+*.suo
+
+## OS junk
+.DS_Store
+Thumbs.db

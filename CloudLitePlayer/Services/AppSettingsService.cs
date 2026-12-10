@@ -17,6 +17,15 @@ public class AppSettings
     public AudioQuality QQQuality { get; set; } = AudioQuality.ExHigh;
     public bool ShowLyricsTranslation { get; set; } = true;
 
+    // 音量持久化（0~1）；老配置没有该字段时按 0.75 处理
+    public double Volume { get; set; } = 0.75;
+    public bool IsMuted { get; set; } = false;
+
+    // 播放进度持久化：上次播放的曲目（整条 TrackItem 的 JSON）与秒数
+    public string LastTrackJson { get; set; } = string.Empty;
+    public double LastTrackPositionSec { get; set; } = 0;
+    public bool ResumeLastTrack { get; set; } = true;
+
     // 桌面顶层歌词设置（特调版默认最小化自动开启；标准版默认关闭）
     public bool? DesktopLyricsOnMinimize { get; set; }
     // 鼠标穿透模式（开启后悬停不显示任何按钮/背板，鼠标直接穿透点击底层应用）

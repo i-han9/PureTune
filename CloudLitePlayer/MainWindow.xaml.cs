@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -317,6 +318,20 @@ public partial class MainWindow : Window
         ApplyThemePreset(_settings.ThemePreset, save: false);
         UpdateFadePresetVisuals();
         UpdateFpsPresetVisuals();
+
+        // 恢复上次的音量 / 静音状态
+        double savedVolume = Math.Clamp(_settings.Volume, 0.0, 1.0);
+        _syncingVolume = true;
+        if (VolumeSlider != null) VolumeSlider.Value = savedVolume;
+        if (BigVolumeSlider != null) BigVolumeSlider.Value = savedVolume;
+        _syncingVolume = false;
+        _player.Volume = savedVolume;
+        _player.IsMuted = _settings.IsMuted;
+        UpdateMuteGlyph();
+
+        InitPersistenceTimers();
+        _ = Dispatcher.BeginInvoke(new Action(async () => await TryResumeLastTrackAsync()), DispatcherPriority.ApplicationIdle);
+
         _initializingSettings = false;
     }
 
@@ -5217,6 +5232,7 @@ public partial class MainWindow : Window
 
     private void ApplyShellTextContrast(bool isLight, Color accent, bool isPureNeutral = true)
     {
+        _isLightTheme = isLight;
         var res = Application.Current.Resources;
         res["ThemeAccentBrush"] = FreezeBrush(accent);
         res["ThemeAccentSoftBrush"] = FreezeBrush(Color.FromArgb(isLight ? (byte)20 : (byte)36, accent.R, accent.G, accent.B));
@@ -5730,25 +5746,178 @@ public partial class MainWindow : Window
     }
 
     private bool _syncingVolume;
+    private readonly DispatcherTimer _volumePersistTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
+    private readonly DispatcherTimer _playbackPersistTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    private bool _persistTimersHooked;
+
+    private void InitPersistenceTimers()
+    {
+        if (_persistTimersHooked) return;
+        _persistTimersHooked = true;
+        _volumePersistTimer.Tick += (_, _) =>
+        {
+            _volumePersistTimer.Stop();
+            PersistPlaybackState(saveTrack: false);
+        };
+        _playbackPersistTimer.Tick += (_, _) => PersistPlaybackState(saveTrack: true);
+        _playbackPersistTimer.Start();
+    }
+
+    private bool _restoringPlayback;
+    private bool _isLightTheme;
+
+    private void PersistPlaybackState(bool saveTrack)
+    {
+        if (_restoringPlayback) return;
+        try
+        {
+            _settings.Volume = Math.Clamp(_player.Volume, 0.0, 1.0);
+            _settings.IsMuted = _player.IsMuted;
+            if (saveTrack && _player.CurrentTrack is TrackItem track)
+            {
+                _settings.LastTrackJson = JsonSerializer.Serialize(track);
+                _settings.LastTrackPositionSec = _player.Position.TotalSeconds;
+            }
+            AppSettingsService.Save(_settings);
+        }
+        catch { }
+    }
+
+    private void ScheduleVolumePersist()
+    {
+        _volumePersistTimer.Stop();
+        _volumePersistTimer.Start();
+    }
+
+    private async Task TryResumeLastTrackAsync()
+    {
+        if (!_settings.ResumeLastTrack || string.IsNullOrWhiteSpace(_settings.LastTrackJson))
+            return;
+
+        TrackItem? track = null;
+        try { track = JsonSerializer.Deserialize<TrackItem>(_settings.LastTrackJson); }
+        catch { }
+        if (track == null || track.Id <= 0)
+            return;
+
+        double resumeSec = _settings.LastTrackPositionSec;
+        double savedVolume = _player.Volume;
+        bool savedMuted = _player.IsMuted;
+
+        _restoringPlayback = true;
+        try
+        {
+            // 静音加载：把上次的曲目、封面和进度恢复回来，但保持暂停，不主动出声
+            _player.Volume = 0;
+            await PlayTrackAsync(track);
+            await Task.Delay(700);
+
+            if (_player.CurrentTrack is TrackItem cur && cur.Id == track.Id)
+            {
+                if (resumeSec > 3)
+                {
+                    _player.Seek(TimeSpan.FromSeconds(resumeSec));
+                    await Task.Delay(200);
+                }
+                if (_player.IsPlaying)
+                    _player.TogglePlayPause();
+            }
+        }
+        catch { }
+        finally
+        {
+            _player.Volume = savedVolume;
+            _player.IsMuted = savedMuted;
+            UpdateMuteGlyph();
+            _restoringPlayback = false;
+        }
+    }
+
+    private void VolumeBubble_Show(object sender, MouseEventArgs e)
+    {
+        if (sender is not Slider slider) return;
+        UpdateVolumeBubble(slider, show: true);
+    }
+
+    private void VolumeBubble_Hide(object sender, MouseEventArgs e)
+    {
+        // 拖拽中鼠标可能暂时离开滑块，松手前不隐藏
+        if (Mouse.LeftButton == MouseButtonState.Pressed) return;
+        if (sender == BigVolumeSlider)
+        {
+            if (BigVolumeBubble != null) BigVolumeBubble.Visibility = Visibility.Collapsed;
+        }
+        else if (VolumeBubble != null)
+        {
+            VolumeBubble.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void UpdateVolumeBubbleTexts()
+    {
+        if (VolumeBubble is { Visibility: Visibility.Visible })
+            UpdateVolumeBubble(VolumeSlider, show: false);
+        if (BigVolumeBubble is { Visibility: Visibility.Visible })
+            UpdateVolumeBubble(BigVolumeSlider, show: false);
+    }
+
+    /// <summary>
+    /// 把气泡定位到滑块圆点正上方：X 跟随圆点，Y 贴着圆点顶部，不再固定在整条滑块上。
+    /// </summary>
+    private void UpdateVolumeBubble(Slider slider, bool show)
+    {
+        var border = slider == BigVolumeSlider ? BigVolumeBubble : VolumeBubble;
+        var text = slider == BigVolumeSlider ? BigVolumeBubbleText : VolumeBubbleText;
+        if (border == null || text == null) return;
+
+        text.Text = $"{(int)Math.Round(slider.Value * 100)}%";
+        if (show) border.Visibility = Visibility.Visible;
+        if (border.Visibility != Visibility.Visible) return;
+
+        border.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        double bw = border.DesiredSize.Width;
+        double bh = border.DesiredSize.Height;
+        if (bw <= 0 || bh <= 0) return;
+
+        double width = slider.ActualWidth;
+        if (width <= 0) return;
+        if (border.Parent is not Canvas canvas) return;
+
+        // AppleSliderStyle 的圆点直径约 14px，圆点中心在轨道两端各内缩 7px
+        const double thumbRadius = 7.0;
+        double originX = 0;
+        try { originX = slider.TranslatePoint(new Point(0, 0), canvas).X; } catch { }
+        double trackWidth = Math.Max(1, width - thumbRadius * 2);
+        double center = originX + thumbRadius + trackWidth * slider.Value;
+        double canvasWidth = canvas.ActualWidth > 0 ? canvas.ActualWidth : width;
+        // 允许气泡在两端轻微越界，保证拖到最大音量时仍然跟着圆点走，不会提前“定住”
+        double left = Math.Clamp(center - bw / 2, -bw * 0.35, Math.Max(-bw * 0.35, canvasWidth - bw * 0.65));
+        Canvas.SetLeft(border, left);
+        Canvas.SetTop(border, -bh - 6);
+    }
 
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_syncingVolume) return;
         _syncingVolume = true;
-        _player.Volume = e.NewValue;
+        _player.Volume = Math.Clamp(e.NewValue, 0.0, 1.0);
         if (BigVolumeSlider != null) BigVolumeSlider.Value = e.NewValue;
         UpdateMuteGlyph();
         _syncingVolume = false;
+        ScheduleVolumePersist();
+        UpdateVolumeBubbleTexts();
     }
 
     private void BigVolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_syncingVolume) return;
         _syncingVolume = true;
-        _player.Volume = e.NewValue;
+        _player.Volume = Math.Clamp(e.NewValue, 0.0, 1.0);
         if (VolumeSlider != null) VolumeSlider.Value = e.NewValue;
         UpdateMuteGlyph();
         _syncingVolume = false;
+        ScheduleVolumePersist();
+        UpdateVolumeBubbleTexts();
     }
 
     private void VolumeArea_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
@@ -5764,6 +5933,7 @@ public partial class MainWindow : Window
         _player.Volume = next;
         UpdateMuteGlyph();
         _syncingVolume = false;
+        ScheduleVolumePersist();
         e.Handled = true;
     }
 
@@ -5771,6 +5941,7 @@ public partial class MainWindow : Window
     {
         _player.IsMuted = !_player.IsMuted;
         UpdateMuteGlyph();
+        PersistPlaybackState(saveTrack: false);
     }
 
     private void UpdateMuteGlyph()
@@ -6508,8 +6679,31 @@ public partial class MainWindow : Window
             _ => "当前方案：流光沉浸（随当前封面动态取色）"
         };
         ApplyPaletteToVisuals(ResolveEffectivePalette(_lastCoverPalette));
+        ApplyVolumeBubbleTheme();
         UpdateThemeCardHighlights();
         if (save) AppSettingsService.Save(_settings);
+    }
+
+    /// <summary>
+    /// 音量气泡跟随主题：浅色主题用白底黑字，深色主题用黑底白字。
+    /// 判断依据是当前窗口背景色的亮度，这样“流光沉浸”动态主题也能跟着变。
+    /// </summary>
+    private void ApplyVolumeBubbleTheme()
+    {
+        bool isDark = !_isLightTheme;
+
+        var bg = isDark
+            ? new SolidColorBrush(Color.FromArgb(0xCC, 0x1C, 0x1C, 0x1E))
+            : new SolidColorBrush(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF));
+        var border = isDark
+            ? new SolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF))
+            : new SolidColorBrush(Color.FromArgb(0x22, 0x00, 0x00, 0x00));
+        var fg = isDark ? Brushes.White : new SolidColorBrush(Color.FromRgb(0x1A, 0x1A, 0x1A));
+
+        if (VolumeBubble != null) { VolumeBubble.Background = bg; VolumeBubble.BorderBrush = border; }
+        if (BigVolumeBubble != null) { BigVolumeBubble.Background = bg; BigVolumeBubble.BorderBrush = border; }
+        if (VolumeBubbleText != null) VolumeBubbleText.Foreground = fg;
+        if (BigVolumeBubbleText != null) BigVolumeBubbleText.Foreground = fg;
     }
 
     private void UpdateThemeCardHighlights()
@@ -6871,6 +7065,7 @@ public partial class MainWindow : Window
         catch { }
 
         try { SaveStartupCache(); } catch { }
+        try { PersistPlaybackState(saveTrack: true); } catch { }
 
         _playTrackCts?.Cancel();
         _playTrackCts?.Dispose();
