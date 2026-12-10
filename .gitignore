@@ -1,0 +1,10 @@
+# macOS / SwiftPM / Build outputs
+.DS_Store
+.build/
+PureTuneMac/.build/
+PureTuneMac/.swiftpm/
+dist/
+release/
+bin/
+obj/
+*.xcuserstate

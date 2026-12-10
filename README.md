@@ -1,7 +1,7 @@
 # PureTune
 
-> 轻量级 Windows 原生桌面音乐播放器 · 基于 **.NET 10 WPF** 与 **BASS 0ms 无缝连播引擎**  
-> Author: **i-han9**
+> 轻量级原生桌面音乐播放器 · 现已提供 **macOS 原生版 (`Swift + AppKit/SwiftUI + AVFoundation`)** 与 **Windows 原生版 (`.NET 10 WPF + BASS`)**  
+> Author: **i-han9** ｜ macOS 原生构建与使用指南请见 👉 **[README-macOS.md](README-macOS.md)**
 
 PureTune 是一款专为追求**极致低资源占用、流畅动效与原生质感**的 Windows 用户打造的第三方桌面音乐播放器，支持 **网易云音乐** 与 **QQ 音乐** 双平台自有账号接入。相比传统的 Chromium / Electron 套壳客户端，PureTune 基于 .NET 10 原生 WPF 构建，无内置浏览器内核开销，支持最小化及全屏游戏/视频场景下的自动低功耗瘦身模式。
 
