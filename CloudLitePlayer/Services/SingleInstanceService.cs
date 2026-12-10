@@ -36,7 +36,8 @@ public sealed class SingleInstanceService : IDisposable
         {
             DiagnosticLogger.Error("SingleInstanceService", "Mutex acquisition failed", ex);
             mutex?.Dispose();
-            return false;
+            instance = null;
+            return true;
         }
 
         if (!createdNew)
@@ -68,7 +69,7 @@ public sealed class SingleInstanceService : IDisposable
             showEvent?.Dispose();
             mutex.Dispose();
             instance = null;
-            return false;
+            return true;
         }
     }
 

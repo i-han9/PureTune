@@ -12,6 +12,9 @@ public partial class InstallerWindow : Window
     private const string RegistryKeyPath = @"Software\CloudLitePlayer";
     private const string RegistryDirValue = "InstallDir";
 
+    private static readonly string ExeName = typeof(InstallerWindow).Assembly.GetName().Name ?? "PureTune";
+    private static readonly string ExeFileName = ExeName + ".exe";
+
     private readonly string _selfExe;
     private string _installDir = string.Empty;
     private string _targetExe = string.Empty;
@@ -60,7 +63,7 @@ public partial class InstallerWindow : Window
     private void ApplyInstallDir(string dir)
     {
         _installDir = dir.TrimEnd('\\');
-        _targetExe = Path.Combine(_installDir, "CloudLitePlayer.exe");
+        _targetExe = Path.Combine(_installDir, ExeFileName);
         _isUpgrade = File.Exists(_targetExe);
 
         PathText.Text = _installDir;
@@ -93,7 +96,7 @@ public partial class InstallerWindow : Window
             var chosen = dlg.FolderName;
             // Automatically append \CloudLitePlayer if user picks a root or generic folder
             if (!chosen.EndsWith("CloudLitePlayer", StringComparison.OrdinalIgnoreCase) &&
-                !File.Exists(Path.Combine(chosen, "CloudLitePlayer.exe")))
+                !File.Exists(Path.Combine(chosen, ExeFileName)))
             {
                 chosen = Path.Combine(chosen, "CloudLitePlayer");
             }
@@ -113,7 +116,7 @@ public partial class InstallerWindow : Window
             SetProgress(0.20, "正在关闭运行中的旧版本...");
             await Task.Run(() =>
             {
-                foreach (var proc in Process.GetProcessesByName("CloudLitePlayer"))
+                foreach (var proc in Process.GetProcessesByName(ExeName))
                 {
                     if (proc.Id == selfPid) continue;
                     try

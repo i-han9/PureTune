@@ -33,6 +33,8 @@ public sealed class TrayIconService : IDisposable
     private const uint LR_DEFAULTCOLOR = 0x0001;
     private const uint IconResourceVersion = 0x00030000;
     private const uint TrayIconId = 1;
+    private const int SM_CXSMICON = 49;
+    private const int SM_CYSMICON = 50;
 
     private const uint CommandShow = 0x1001;
     private const uint CommandTogglePlayPause = 0x1002;
@@ -322,6 +324,101 @@ public sealed class TrayIconService : IDisposable
         }
     }
 
+    private static (int Width, int Height) GetTargetIconSize()
+    {
+        try
+        {
+            int width = GetSystemMetrics(SM_CXSMICON);
+            int height = GetSystemMetrics(SM_CYSMICON);
+            return (width > 0 ? width : 16, height > 0 ? height : 16);
+        }
+        catch
+        {
+            return (16, 16);
+        }
+    }
+
+    internal static int SelectBestIconFrameIndex(byte[] iconFile, int targetWidth, int targetHeight)
+    {
+        int[] ranked = RankIconFrameIndices(iconFile, targetWidth, targetHeight);
+        return ranked.Length > 0 ? ranked[0] : -1;
+    }
+
+    internal static int[] RankIconFrameIndices(byte[] iconFile, int targetWidth, int targetHeight)
+    {
+        if (iconFile == null || iconFile.Length < 6)
+            return [];
+
+        int normalizedWidth = targetWidth > 0 ? targetWidth : 16;
+        int normalizedHeight = targetHeight > 0 ? targetHeight : 16;
+        int frameCount = ReadUInt16LE(iconFile, 4);
+        if (frameCount <= 0)
+            return [];
+
+        var candidates = new List<(int Index, int Tier, int Area, int Distance, uint ImageSize)>();
+        for (int i = 0; i < frameCount; i++)
+        {
+            int entryOffset = 6 + (i * 16);
+            if (entryOffset + 16 > iconFile.Length)
+                break;
+
+            uint imageSize = ReadUInt32LE(iconFile, entryOffset + 8);
+            uint imageOffset = ReadUInt32LE(iconFile, entryOffset + 12);
+            if (imageSize == 0 || imageSize > int.MaxValue)
+                continue;
+            if (imageOffset > (uint)iconFile.Length || imageOffset + imageSize > (uint)iconFile.Length)
+                continue;
+
+            int width = iconFile[entryOffset] == 0 ? 256 : iconFile[entryOffset];
+            int height = iconFile[entryOffset + 1] == 0 ? 256 : iconFile[entryOffset + 1];
+
+            int tier;
+            if (width == normalizedWidth && height == normalizedHeight)
+                tier = 0;
+            else if (width >= normalizedWidth && height >= normalizedHeight)
+                tier = 1;
+            else
+                tier = 2;
+
+            int distance = Math.Abs(width - normalizedWidth) + Math.Abs(height - normalizedHeight);
+            candidates.Add((i, tier, width * height, distance, imageSize));
+        }
+
+        candidates.Sort((a, b) =>
+        {
+            int cmp = a.Tier.CompareTo(b.Tier);
+            if (cmp != 0)
+                return cmp;
+
+            if (a.Tier == 1)
+            {
+                cmp = a.Area.CompareTo(b.Area);
+                if (cmp != 0)
+                    return cmp;
+                cmp = a.Distance.CompareTo(b.Distance);
+                if (cmp != 0)
+                    return cmp;
+            }
+            else if (a.Tier == 2)
+            {
+                cmp = b.Area.CompareTo(a.Area);
+                if (cmp != 0)
+                    return cmp;
+                cmp = a.Distance.CompareTo(b.Distance);
+                if (cmp != 0)
+                    return cmp;
+            }
+
+            cmp = b.ImageSize.CompareTo(a.ImageSize);
+            return cmp != 0 ? cmp : a.Index.CompareTo(b.Index);
+        });
+
+        var result = new int[candidates.Count];
+        for (int i = 0; i < candidates.Count; i++)
+            result[i] = candidates[i].Index;
+        return result;
+    }
+
     private static IntPtr CreateTrayIcon()
     {
         try
@@ -335,25 +432,14 @@ public sealed class TrayIconService : IDisposable
             stream.CopyTo(buffer);
             byte[] iconFile = buffer.ToArray();
 
-            if (iconFile.Length < 6)
-                return IntPtr.Zero;
-
-            int frameCount = ReadUInt16LE(iconFile, 4);
-            for (int i = 0; i < frameCount; i++)
+            (int targetWidth, int targetHeight) = GetTargetIconSize();
+            foreach (int frameIndex in RankIconFrameIndices(iconFile, targetWidth, targetHeight))
             {
-                int entryOffset = 6 + (i * 16);
-                if (entryOffset + 16 > iconFile.Length)
-                    break;
-
-                if (iconFile[entryOffset] != 16 || iconFile[entryOffset + 1] != 16)
-                    continue;
-
+                int entryOffset = 6 + (frameIndex * 16);
+                int frameWidth = iconFile[entryOffset] == 0 ? 256 : iconFile[entryOffset];
+                int frameHeight = iconFile[entryOffset + 1] == 0 ? 256 : iconFile[entryOffset + 1];
                 uint imageSize = ReadUInt32LE(iconFile, entryOffset + 8);
                 uint imageOffset = ReadUInt32LE(iconFile, entryOffset + 12);
-                if (imageSize == 0 || imageSize > int.MaxValue)
-                    continue;
-                if (imageOffset > (uint)iconFile.Length || imageOffset + imageSize > (uint)iconFile.Length)
-                    continue;
 
                 IntPtr bits = Marshal.AllocHGlobal((int)imageSize);
                 try
@@ -364,8 +450,8 @@ public sealed class TrayIconService : IDisposable
                         imageSize,
                         true,
                         IconResourceVersion,
-                        16,
-                        16,
+                        frameWidth,
+                        frameHeight,
                         LR_DEFAULTCOLOR);
 
                     if (icon != IntPtr.Zero)
@@ -438,6 +524,9 @@ public sealed class TrayIconService : IDisposable
     [DllImport("shell32.dll", EntryPoint = "Shell_NotifyIconW", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool Shell_NotifyIconW(uint dwMessage, ref NOTIFYICONDATAW lpData);
+
+    [DllImport("user32.dll", EntryPoint = "GetSystemMetrics", SetLastError = true)]
+    private static extern int GetSystemMetrics(int nIndex);
 
     [DllImport("user32.dll", EntryPoint = "RegisterWindowMessageW", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint RegisterWindowMessageW(string lpString);

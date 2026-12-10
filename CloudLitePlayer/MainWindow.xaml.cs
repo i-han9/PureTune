@@ -68,10 +68,10 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _fullscreenWatchTimer;
     private readonly char[] _fgClassBuf = new char[64];
     private bool _isOccludedByFullscreenApp;
-    private bool _isInLowPowerBackground;
+    private volatile bool _isInLowPowerBackground;
     private bool _isEcoQoSEnabled;
     private CancellationTokenSource? _backgroundTrimCts;
-    private DateTime _lastBackgroundTrimUtc = DateTime.MinValue;
+    private long _lastBackgroundTrimTicks;
     private DateTime _lastUserInputUtc = DateTime.UtcNow;
     private DateTime _lastIdleTrimUtc = DateTime.MinValue;
     private AppSettings _settings = new();
@@ -267,6 +267,7 @@ public partial class MainWindow : Window
         _player.TrackChanged += OnTrackChanged;
         _player.TrackFinished += OnTrackFinished;
         _player.PlayStateChanged += OnPlayStateChanged;
+        _player.FadeOutCompleted += UpdateEcoQoSState;
         _player.PositionUpdated += OnPositionUpdated;
         _player.PlaybackError += msg => Dispatcher.Invoke(() => ShowToast($"播放失败：{msg}"));
         _player.RequestPlayTrack += track => Dispatcher.Invoke(async () => await PlayTrackAsync(track));
@@ -4686,7 +4687,7 @@ public partial class MainWindow : Window
 
     private void OnPositionUpdated(TimeSpan pos, TimeSpan dur)
     {
-        if (WindowState == WindowState.Minimized)
+        if (_isHiddenToTray || WindowState == WindowState.Minimized || _isInLowPowerBackground)
         {
             if (_desktopLyricsWindow?.IsVisible == true)
                 UpdateDesktopLyricPosition(pos);
@@ -6119,7 +6120,8 @@ public partial class MainWindow : Window
 
     private void ScheduleBackgroundTrim(TimeSpan delay, TimeSpan minInterval)
     {
-        if (DateTime.UtcNow - _lastBackgroundTrimUtc < minInterval)
+        long lastTicks = Interlocked.Read(ref _lastBackgroundTrimTicks);
+        if (DateTime.UtcNow - new DateTime(lastTicks, DateTimeKind.Utc) < minInterval)
             return;
 
         var previous = _backgroundTrimCts;
@@ -6134,7 +6136,7 @@ public partial class MainWindow : Window
                 await Task.Delay(delay, token);
                 if (token.IsCancellationRequested || !_isInLowPowerBackground)
                     return;
-                _lastBackgroundTrimUtc = DateTime.UtcNow;
+                Interlocked.Exchange(ref _lastBackgroundTrimTicks, DateTime.UtcNow.Ticks);
                 TrimIdleMemory(trimWorkingSet: true);
             }
             catch { }
@@ -6150,7 +6152,7 @@ public partial class MainWindow : Window
 
     private void UpdateEcoQoSState()
     {
-        bool shouldEnableEco = _isHiddenToTray && !_player.IsPlaying;
+        bool shouldEnableEco = _isHiddenToTray && !_player.IsPlaying && !_player.IsFadingOut;
         if (shouldEnableEco == _isEcoQoSEnabled)
             return;
 
@@ -6174,17 +6176,12 @@ public partial class MainWindow : Window
         AppSettingsService.Save(_settings);
 
         if (enabled)
-        {
             ShowDesktopLyricsWindow();
-            if (WindowState == WindowState.Minimized)
-                _player.SetBackgroundMode(true, keepLyricTicks: true);
-        }
         else
-        {
             HideDesktopLyricsWindow();
-            if (WindowState == WindowState.Minimized)
-                _player.SetBackgroundMode(true, keepLyricTicks: false);
-        }
+
+        if (_isHiddenToTray || WindowState == WindowState.Minimized || _isInLowPowerBackground)
+            _player.SetBackgroundMode(true, keepLyricTicks: enabled);
 
         UpdateDesktopLyricsToggleVisual();
         if (showToast)
@@ -6278,9 +6275,16 @@ public partial class MainWindow : Window
             _desktopLyricsWindow.ClickThroughRequested += () => SetDesktopLyricsClickThrough(true, showToast: false);
             _desktopLyricsWindow.RestoreMainRequested += () =>
             {
-                if (WindowState == WindowState.Minimized)
-                    WindowState = WindowState.Normal;
-                Activate();
+                if (_isHiddenToTray)
+                {
+                    RestoreFromTray();
+                }
+                else
+                {
+                    if (WindowState == WindowState.Minimized)
+                        WindowState = WindowState.Normal;
+                    Activate();
+                }
                 _desktopLyricsWindow?.EnsureTopmostNoActivate();
             };
             _desktopLyricsWindow.HideRequested += () =>

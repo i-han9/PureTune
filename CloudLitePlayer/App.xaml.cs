@@ -47,12 +47,15 @@ public partial class App : Application
                 return;
             }
 
-            _singleInstance!.ActivateRequested += () => Dispatcher.BeginInvoke(new Action(() =>
+            if (_singleInstance != null)
             {
-                if (MainWindow is MainWindow main)
-                    main.RestoreFromTray();
-            }));
-            _singleInstance.StartListening();
+                _singleInstance.ActivateRequested += () => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (MainWindow is MainWindow main)
+                        main.RestoreFromTray();
+                }));
+                _singleInstance.StartListening();
+            }
 
             SessionEnding += (_, args) =>
             {
