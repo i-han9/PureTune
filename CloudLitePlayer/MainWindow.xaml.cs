@@ -72,6 +72,9 @@ public partial class MainWindow : Window
     private DateTime _lastUserInputUtc = DateTime.UtcNow;
     private DateTime _lastIdleTrimUtc = DateTime.MinValue;
     private AppSettings _settings = new();
+    private bool _isExplicitExit;
+    private bool _isHiddenToTray;
+    private TrayIconService? _trayIcon;
     private AmbientPalette _lastCoverPalette = new();
     private bool _initializingSettings = true;
 
@@ -228,7 +231,25 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) =>
         {
             if (PresentationSource.FromVisual(this) is HwndSource src)
+            {
                 src.AddHook(WndProcHook);
+                try
+                {
+                    // HWND 重建会再次触发 SourceInitialized，旧托盘条目与 HICON 必须先释放。
+                    _trayIcon?.Dispose();
+                    _trayIcon = null;
+
+                    var tray = new TrayIconService(src.Handle);
+                    tray.ShowRequested += () => Dispatcher.BeginInvoke(new Action(() => RestoreFromTray()));
+                    tray.TogglePlayPauseRequested += () => Dispatcher.BeginInvoke(new Action(() => PlayPauseBtn_Click(this, new RoutedEventArgs())));
+                    tray.PreviousTrackRequested += () => Dispatcher.BeginInvoke(new Action(() => PrevBtn_Click(this, new RoutedEventArgs())));
+                    tray.NextTrackRequested += () => Dispatcher.BeginInvoke(new Action(() => NextBtn_Click(this, new RoutedEventArgs())));
+                    tray.ExitRequested += () => Dispatcher.BeginInvoke(new Action(() => RequestExplicitExit()));
+                    tray.UpdateTooltip("PureTune");
+                    _trayIcon = tray;
+                }
+                catch { }
+            }
         };
 
         SearchBox.TextChanged += async (_, _) =>
@@ -308,6 +329,7 @@ public partial class MainWindow : Window
         _settings.UltraLowMemoryMode = false;
         _settings.EnableAmbientMotion = true;
         ChkLyricBlur.IsChecked = _settings.EnableLyricBlur;
+        ChkMinimizeToTray.IsChecked = _settings.MinimizeToTrayOnClose;
         DesktopLyricsToggleBtn.Visibility = Visibility.Visible;
         UpdateDesktopLyricsToggleVisual();
 
@@ -4609,6 +4631,7 @@ public partial class MainWindow : Window
             _desktopLyricsWindow.SetLyricsList([], track);
             _desktopLyricsWindow.UpdateActiveLine(-1, null);
         }
+        UpdateTrayTooltip();
     }
 
     private void OnPlayStateChanged(bool isPlaying)
@@ -4643,6 +4666,7 @@ public partial class MainWindow : Window
             BigCoverScale.ScaleX = targetScale;
             BigCoverScale.ScaleY = targetScale;
         }
+        UpdateTrayTooltip();
     }
 
     private void OnPositionUpdated(TimeSpan pos, TimeSpan dur)
@@ -5809,6 +5833,12 @@ public partial class MainWindow : Window
 
     private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (_trayIcon?.ProcessWndProc(hwnd, msg, wParam, lParam) == true)
+        {
+            handled = true;
+            return IntPtr.Zero;
+        }
+
         const int WM_ENTERSIZEMOVE = 0x0231;
         const int WM_EXITSIZEMOVE = 0x0232;
 
@@ -5823,6 +5853,51 @@ public partial class MainWindow : Window
             ResumeAmbientMotion();
         }
         return IntPtr.Zero;
+    }
+
+    public void RestoreFromTray()
+    {
+        try
+        {
+            _isHiddenToTray = false;
+            ShowInTaskbar = true;
+            Show();
+            if (WindowState == WindowState.Minimized)
+                WindowState = WindowState.Normal;
+            Activate();
+            Topmost = true;
+            Topmost = false;
+            Focus();
+        }
+        catch { }
+    }
+
+    public void RequestSystemExit()
+    {
+        _isExplicitExit = true;
+        Close();
+    }
+
+    public void RequestExplicitExit()
+    {
+        _isExplicitExit = true;
+        Close();
+    }
+
+    private void HideToTray()
+    {
+        if (_isHiddenToTray)
+            return;
+
+        _isHiddenToTray = true;
+        ShowInTaskbar = false;
+        Hide();
+    }
+
+    private void UpdateTrayTooltip()
+    {
+        _trayIcon?.UpdateTooltip(_player.CurrentTrack is { } t ? $"PureTune - {t.Name}" : "PureTune");
+        _trayIcon?.SetPlaybackState(_player.IsPlaying);
     }
 
     /// <summary>
@@ -6734,6 +6809,13 @@ public partial class MainWindow : Window
         RefreshLiveMemoryLabel();
     }
 
+    private void TrayOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializingSettings) return;
+        _settings.MinimizeToTrayOnClose = ChkMinimizeToTray.IsChecked == true;
+        AppSettingsService.Save(_settings);
+    }
+
     private void FpsPreset_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement fe && fe.Tag is string s && int.TryParse(s, out int fps))
@@ -6854,6 +6936,15 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        if (!_isExplicitExit && _settings.MinimizeToTrayOnClose)
+        {
+            e.Cancel = true;
+            HideToTray();
+            return;
+        }
+
+        try { _trayIcon?.Dispose(); _trayIcon = null; } catch { }
+
         // 关窗前的最后一次“收听上报”必须在后台线程发起并稍等片刻：
         // 以前是先 fire-and-forget 再 Dispose HttpClient，请求会被直接取消，记录静默丢失。
         try
@@ -6889,6 +6980,7 @@ public partial class MainWindow : Window
         _api.Dispose();
         _imageCache.Dispose();
         _qq.Dispose();
+        Dispatcher.BeginInvoke(new Action(() => Application.Current?.Shutdown()));
     }
 
     /// <summary>
