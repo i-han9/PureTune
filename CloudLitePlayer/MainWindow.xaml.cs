@@ -7537,16 +7537,16 @@ public partial class MainWindow : Window
             const uint MONITOR_DEFAULTTONEAREST = 2;
             IntPtr myMon = MonitorFromWindow(myHwnd, MONITOR_DEFAULTTONEAREST);
             IntPtr fgMon = MonitorFromWindow(fgHwnd, MONITOR_DEFAULTTONEAREST);
-            if (myMon != IntPtr.Zero && fgMon != IntPtr.Zero && myMon != fgMon)
+            if (myMon == IntPtr.Zero || fgMon == IntPtr.Zero || myMon != fgMon)
                 return false;
 
-            // 2. 系统原生通知状态：3 = 独占 D3D 全屏游戏，2 = 全屏应用/浏览器 F11/无边框全屏，4 = 演示模式，或同屏最大化窗口
-            int quns = 0;
-            bool hasQuns = SHQueryUserNotificationState(out quns) == 0;
-            if ((hasQuns && (quns == 2 || quns == 3 || quns == 4)) || IsZoomed(fgHwnd))
+            // 2. 同屏最大化窗口（如最大化浏览器成为焦点）
+            if (IsZoomed(fgHwnd))
                 return true;
 
-            // 3. 几何判定：前景窗口铺满工作区/整屏，或完全盖住播放器窗口区域
+            // 3. 几何判定：同屏前景窗口铺满工作区/整屏（涵盖独占/无边框全屏游戏、浏览器 F11、全屏视频），或完全盖住播放器窗口区域
+            // 注意：SHQueryUserNotificationState() 是全系统全局状态，不能在多屏下直接作为同屏前景窗口的全屏依据，
+            // 否则另一块屏有全屏应用且焦点位于同屏小窗口（如副屏微信）时会误判遮挡。
             if (GetWindowRect(fgHwnd, out RECT fgRect))
             {
                 var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
@@ -7568,6 +7568,13 @@ public partial class MainWindow : Window
                 {
                     return true;
                 }
+            }
+            else
+            {
+                // 仅在无法获取同屏前景窗口矩形时，回退检查系统全局全屏状态
+                int quns = 0;
+                if (SHQueryUserNotificationState(out quns) == 0 && (quns == 2 || quns == 3 || quns == 4))
+                    return true;
             }
         }
         catch { }
