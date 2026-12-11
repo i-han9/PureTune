@@ -7533,21 +7533,17 @@ public partial class MainWindow : Window
                     return false;
             }
 
-            // 1. 系统原生通知状态：3 = 独占 D3D 全屏游戏，2 = 全屏应用/浏览器 F11/无边框全屏，4 = 演示模式
-            int quns = 0;
-            bool hasQuns = SHQueryUserNotificationState(out quns) == 0;
-            if (hasQuns && quns == 3) // QUNS_RUNNING_D3D_FULL_SCREEN
-                return true;
-
-            // 2. 判断前景窗口是否和本播放器在同一个显示器上（双屏用户把播放器放副屏时绝不误伤）
+            // 1. 判断前景窗口是否和本播放器在同一个显示器上（双屏用户把播放器放副屏时绝不误伤）
             const uint MONITOR_DEFAULTTONEAREST = 2;
             IntPtr myMon = MonitorFromWindow(myHwnd, MONITOR_DEFAULTTONEAREST);
             IntPtr fgMon = MonitorFromWindow(fgHwnd, MONITOR_DEFAULTTONEAREST);
-            if (myMon != fgMon)
+            if (myMon != IntPtr.Zero && fgMon != IntPtr.Zero && myMon != fgMon)
                 return false;
 
-            // 2a. 全屏状态（Chrome F11 / 视频全屏 / 无边框全屏游戏）或同屏最大化窗口（如最大化 Chrome 成为焦点）
-            if ((hasQuns && (quns == 2 || quns == 4)) || IsZoomed(fgHwnd))
+            // 2. 系统原生通知状态：3 = 独占 D3D 全屏游戏，2 = 全屏应用/浏览器 F11/无边框全屏，4 = 演示模式，或同屏最大化窗口
+            int quns = 0;
+            bool hasQuns = SHQueryUserNotificationState(out quns) == 0;
+            if ((hasQuns && (quns == 2 || quns == 3 || quns == 4)) || IsZoomed(fgHwnd))
                 return true;
 
             // 3. 几何判定：前景窗口铺满工作区/整屏，或完全盖住播放器窗口区域
