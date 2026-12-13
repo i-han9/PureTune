@@ -356,7 +356,7 @@ public partial class MainWindow : Window
         _idleHideTimer.Tick += (_, _) =>
         {
             _idleHideTimer.Stop();
-            if (_isLyricsViewOpen && !_isDraggingSlider && ShouldAutoHideImmersiveControlsNow)
+            if (_isLyricsViewOpen && !LyricTimingPopup.IsOpen && !_isDraggingSlider && ShouldAutoHideImmersiveControlsNow)
             {
                 SetImmersiveIdleState(true);
             }
@@ -6462,6 +6462,8 @@ public partial class MainWindow : Window
     private void OnTrackChanged(TrackItem track)
     {
         _taskbarPreview.SetTrack(track);
+        _lyricTimingTrackKey = LyricTimingKey(track);
+        SyncLyricTimingControls();
         if (_lastUiTrack == (track.Source, track.Id))
             return;
         _lastUiTrack = (track.Source, track.Id);
@@ -6705,7 +6707,7 @@ public partial class MainWindow : Window
         int newIndex = -1;
         for (int i = 0; i < _lyrics.Count; i++)
         {
-            if (_lyrics[i].Time <= pos + TimeSpan.FromMilliseconds(120))
+            if (LyricAudioTime(_lyrics[i]) <= pos + TimeSpan.FromMilliseconds(120))
                 newIndex = i;
             else
                 break;
@@ -6905,7 +6907,7 @@ public partial class MainWindow : Window
 
         var words = _wordRunLine.Words;
         int count = Math.Min(words.Count, _wordRuns.Length);
-        double posMs = pos.TotalMilliseconds;
+        double posMs = (pos - _lyricOffset).TotalMilliseconds;
         for (int i = 0; i < count; i++)
         {
             double startMs = words[i].Start.TotalMilliseconds;
@@ -7158,7 +7160,7 @@ public partial class MainWindow : Window
         if (sender is FrameworkElement fe && fe.Tag is LyricLine line)
         {
             _manualScrollUntil = DateTime.MinValue;
-            SeekCurrentTrack(line.Time);
+            SeekCurrentTrack(LyricAudioTime(line));
         }
     }
 
@@ -9150,7 +9152,7 @@ public partial class MainWindow : Window
         int newIndex = -1;
         for (int i = 0; i < _lyrics.Count; i++)
         {
-            if (_lyrics[i].Time <= pos + TimeSpan.FromMilliseconds(120))
+            if (LyricAudioTime(_lyrics[i]) <= pos + TimeSpan.FromMilliseconds(120))
                 newIndex = i;
             else
                 break;

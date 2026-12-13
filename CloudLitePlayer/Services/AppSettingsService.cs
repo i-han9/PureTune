@@ -52,6 +52,9 @@ public class AppSettings
     // 记忆上次使用的音源账号："Netease" 或 "QQ"
     public string LastMusicSource { get; set; } = "Netease";
     public string PreferredAudioDeviceName { get; set; } = string.Empty;
+    // Positive offsets delay the displayed cue, in deciseconds.
+    public int GlobalLyricOffsetSteps { get; set; }
+    public Dictionary<string, int> SongLyricOffsetSteps { get; set; } = [];
     public bool ShowLyricsTranslation { get; set; } = true;
     public bool ShowLyricsRomaji { get; set; } = false;
 
