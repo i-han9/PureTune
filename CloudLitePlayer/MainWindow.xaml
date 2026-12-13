@@ -293,7 +293,21 @@
                                             <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <WrapPanel x:Name="LocalMusicToolbar" Grid.Row="0" Grid.ColumnSpan="2" Visibility="Collapsed" Margin="0,0,0,12">
+                                            <Button x:Name="AddLocalFolderBtn" Content="从文件夹添加" Padding="16,8" Margin="0,0,10,0"
+                                                    Background="{DynamicResource ThemeSurfaceBrush}" Foreground="{DynamicResource ThemeTextPrimary}"
+                                                    Style="{StaticResource IconButtonStyle}" Click="AddLocalFolder_Click" ToolTip="扫描所选文件夹及其子文件夹"/>
+                                            <Button x:Name="AddLocalFilesBtn" Content="从文件添加" Padding="16,8" Margin="0,0,12,0"
+                                                    Background="{DynamicResource ThemeSurfaceBrush}" Foreground="{DynamicResource ThemeTextPrimary}"
+                                                    Style="{StaticResource IconButtonStyle}" Click="AddLocalFiles_Click" ToolTip="可一次选择多个音乐文件"/>
+                                            <TextBlock x:Name="LocalMusicImportStatus" FontSize="11.5" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource ThemeTextSecondary}" Visibility="Collapsed" TextWrapping="Wrap"/>
+                                        </WrapPanel>
+                                        <StackPanel Grid.Row="1" Grid.Column="0" Orientation="Horizontal">
                                             <Button x:Name="PlayAllBtn" Style="{StaticResource AccentButtonStyle}" Padding="20,8"
                                                     Click="PlayAllBtn_Click">
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -323,7 +337,7 @@
                                         </StackPanel>
 
                                         <!-- In-Playlist Instant Search Box (Same row, right-aligned) -->
-                                        <Border x:Name="PlaylistFilterBorder" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                        <Border x:Name="PlaylistFilterBorder" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
                                                 Width="250" Height="34" CornerRadius="17"
                                                 Background="{DynamicResource ThemeSurfaceBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1">
                                             <Grid>
@@ -1343,8 +1357,22 @@
                                                 <Border.Clip>
                                                     <RectangleGeometry Rect="0,0,36,36" RadiusX="7" RadiusY="7"/>
                                                 </Border.Clip>
-                                                <Image helpers:AsyncImage.DecodeSize="72" helpers:AsyncImage.Url="{Binding CoverUrl}"
-                                                       Stretch="UniformToFill" RenderOptions.BitmapScalingMode="LowQuality"/>
+                                                <Grid>
+                                                    <TextBlock Text="♫" FontSize="23" Foreground="#C3B9F0" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsLocal}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                    <Image helpers:AsyncImage.DecodeSize="72" helpers:AsyncImage.Url="{Binding CoverUrl}"
+                                                           Stretch="UniformToFill" RenderOptions.BitmapScalingMode="LowQuality"/>
+                                                </Grid>
                                             </Border>
                                             <Grid Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center">
                                                 <Grid.ColumnDefinitions>
@@ -1455,7 +1483,16 @@
                                                 </Button>
                                                 <!-- Add to Playlist (Delicate 1.35px thin-stroke plus) -->
                                                 <Button Width="24" Height="24" Margin="3,0,4,0" ToolTip="收藏到歌单" Tag="{Binding}"
-                                                        Style="{StaticResource IconButtonStyle}" Click="RowAddToPlaylistBtn_Click">
+                                                        Click="RowAddToPlaylistBtn_Click">
+                                                    <Button.Style>
+                                                        <Style TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsLocal}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Button.Style>
                                                     <Canvas Width="14" Height="14">
                                                         <Path Data="M 7,3 L 7,11 M 3,7 L 11,7"
                                                               Stroke="{DynamicResource ThemeIconFill}" StrokeThickness="1.35"
@@ -1465,7 +1502,16 @@
                                             </StackPanel>
                                             <!-- Like / Heart -->
                                             <Button Width="26" Height="26" ToolTip="收藏 / 取消收藏" Tag="{Binding}"
-                                                    Style="{StaticResource IconButtonStyle}" Click="RowLikeBtn_Click">
+                                                    Click="RowLikeBtn_Click">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsLocal}" Value="True">
+                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
                                                 <Viewbox Width="13.5" Height="13.5">
                                                     <Path>
                                                         <Path.Style>
@@ -1491,6 +1537,16 @@
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
+
+                        <StackPanel x:Name="LocalMusicEmptyState" Grid.Row="2" Visibility="Collapsed" IsHitTestVisible="False"
+                                    HorizontalAlignment="Center" VerticalAlignment="Top" Margin="16,48,16,100">
+                            <TextBlock Text="把喜欢的音乐留在身边" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center"
+                                       Foreground="{DynamicResource ThemeTextPrimary}"/>
+                            <TextBlock Text="点击上方“从文件夹添加”或“从文件添加”开始导入" FontSize="13" Margin="0,12,0,0" TextWrapping="Wrap" TextAlignment="Center"
+                                       Foreground="{DynamicResource ThemeTextSecondary}"/>
+                            <TextBlock Text="支持 MP3、FLAC、WAV、OGG、AIFF 等格式 · 文件保留在原位置" FontSize="11.5" Margin="0,8,0,0" TextWrapping="Wrap" TextAlignment="Center"
+                                       Foreground="{DynamicResource ThemeTextSecondary}"/>
+                        </StackPanel>
 
                         <!-- Zero-Allocation Skeleton Loading Placeholder (Prevents stale list flash & layout jump) -->
                         <StackPanel x:Name="TrackListSkeleton" Grid.Row="2" Visibility="Collapsed" IsHitTestVisible="False" Margin="0,4,6,0" Opacity="0.65">
@@ -1823,6 +1879,16 @@
                                             <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                                   Data="M 6.8,18.2 L 17.6,18.2 A 3.6,3.6 0 0 0 18.2,11.1 A 5.2,5.2 0 0 0 8.1,9.3 A 4.1,4.1 0 0 0 6.8,18.2 Z"/>
                                         </Canvas>
+                                    </Viewbox>
+                                </Grid>
+                            </Button>
+                            <Button x:Name="CompactLocalMusicBtn" Width="46" Height="36" Margin="0,1" Padding="0" HorizontalAlignment="Center" ToolTip="本地音乐"
+                                    Style="{StaticResource NavButtonStyle}" Click="NavLocalMusic_Click">
+                                <Grid Width="46" Height="36">
+                                    <Border x:Name="CompactLocalMusicIndicator" Width="3" Height="16" CornerRadius="1.5" Margin="3,0,0,0"
+                                            Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0"/>
+                                    <Viewbox Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.5" StrokeLineJoin="Round" Data="M3,5 L9,5 L11,7 L21,7 L21,19 L3,19 Z M14,10 L14,15 M14,10 L18,9 L18,14 M14,15 C14,17 10,17 10,15 C10,13 14,13 14,15 M18,14 C18,16 14,16 14,14 C14,12 18,12 18,14"/>
                                     </Viewbox>
                                 </Grid>
                             </Button>
@@ -2161,6 +2227,23 @@
                                     </Canvas>
                                 </Viewbox>
                                 <TextBlock x:Name="NavCloudDiskText" Grid.Column="2" Text="音乐云盘" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                            </Grid>
+                        </Button>
+
+                        <Button x:Name="NavLocalMusicBtn" Height="38" Padding="0" Margin="10,1,10,1" HorizontalContentAlignment="Stretch"
+                                ToolTip="本地音乐" Style="{StaticResource NavButtonStyle}" Click="NavLocalMusic_Click">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="40"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="NavLocalMusicIndicator" Grid.Column="0" Width="3" Height="18" CornerRadius="1.5"
+                                        Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0"/>
+                                <Viewbox Grid.Column="1" Width="19" Height="19" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.5" StrokeLineJoin="Round" Data="M3,5 L9,5 L11,7 L21,7 L21,19 L3,19 Z M14,10 L14,15 M14,10 L18,9 L18,14 M14,15 C14,17 10,17 10,15 C10,13 14,13 14,15 M18,14 C18,16 14,16 14,14 C14,12 18,12 18,14"/>
+                                </Viewbox>
+                                <TextBlock x:Name="NavLocalMusicText" Grid.Column="2" Text="本地音乐" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center" Margin="6,0,0,0"/>
                             </Grid>
                         </Button>
 
@@ -3551,11 +3634,11 @@
                             <StackPanel VerticalAlignment="Center">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <Border Background="{DynamicResource ThemeAccentBrush}" CornerRadius="6" Padding="7,2" Margin="0,0,8,0" VerticalAlignment="Center">
-                                        <TextBlock Text="v1.1.0" FontSize="11" FontWeight="Bold" Foreground="White"/>
+                                        <TextBlock Text="v1.1.1" FontSize="11" FontWeight="Bold" Foreground="White"/>
                                     </Border>
                                     <TextBlock Text="PureTune 更新说明" FontSize="19" FontWeight="Bold" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center"/>
                                 </StackPanel>
-                                <TextBlock Text="液态毛玻璃重构、全屏满帧、系统媒体控制与弱网断点续连全面升级" FontSize="11.5"
+                                <TextBlock Text="PC 扫码登录、独立音质设置、任务栏预览与弱网续播修复" FontSize="11.5"
                                            Foreground="{DynamicResource ThemeTextSecondary}" Margin="0,4,0,0"/>
                             </StackPanel>
                             <Button x:Name="WhatsNewCloseBtn" Content="✕" HorizontalAlignment="Right" VerticalAlignment="Top" Width="32" Height="32" FontSize="13"
@@ -3569,23 +3652,20 @@
                             <Border Background="{DynamicResource ThemeSettingsCardBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}"
                                     BorderThickness="1" CornerRadius="16" Padding="16,14">
                                 <StackPanel>
-                                    <TextBlock Text="· 全局液态毛玻璃 + 物理边缘折射" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="侧边栏、折叠窄栏与底部悬浮胶囊全面升级为实时透底毛玻璃，设置支持「关 / 标准 / 强」三档（强档启用 HLSL 边缘物理折射与微色散）；全浮点管线 + 三角分布抖动彻底消除暗部色带。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
+                                    <TextBlock Text="· 网易云 PC 扫码登录" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="采用 PC 客户端协议和独立扫码会话，确认账号资料与登录票据后保存；修复后台续票导致二维码失效、旧扫码响应覆盖新账号的问题。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
 
-                                    <TextBlock Text="· 流光沉浸歌词页与纯享封面" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="新增高饱和流光氛围背景、无操作 3.5 秒自动隐藏控制栏与鼠标指针（支持歌词页 / 纯享封面页独立开关）、底部雾感双层海浪频谱、官方副歌空降节点与全曲景深模糊加速。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
+                                    <TextBlock Text="· 两个音源分别设置音质" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="设置页新增网易云与 QQ 音乐音质入口，分别保存偏好；区分目标与实际音质，切换时保留进度和播放状态，实际档位取决于账号权益与曲目资源。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
 
-                                    <TextBlock Text="· 全屏高刷零掉帧 &amp; 多显示器自适应" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="采用无边框工作区最大化方案彻底根治 Win11 全屏掉帧且支持随时手动调窗；实时适配多屏分辨率与原生刷新率（30 / 60 / 120 Hz / 垂直同步）。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
+                                    <TextBlock Text="· Windows 任务栏播放预览" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="悬停任务栏图标查看当前封面，并使用上一首、播放 / 暂停、下一首按钮；主窗口最小化后继续同步，改进图标绘制与位图资源释放。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
 
-                                    <TextBlock Text="· 歌单页宽屏重构 &amp; ClearType 锐利字体" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="大封面通栏头部 + 封面氛围底色 + 总时长统计 + Grid 比例列宽 + 序号与喜欢对齐；PerMonitorV2 高分屏适配与 Ideal ClearType 渲染彻底告别锯齿与滚动跳字。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
+                                    <TextBlock Text="· 弱网恢复保留最新断点" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="修复断流后暂停再恢复从头播放、重连期间换音质误暂停及进度冻结；定位会取消旧重连，每轮重试重新获取播放地址。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
 
-                                    <TextBlock Text="· Win11 系统媒体控制（SMTC）&amp; 断点续播 &amp; 弱网自愈" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="原生接入系统控制中心媒体卡片、键盘媒体键与蓝牙耳机控制；自动记忆上次曲目、精准秒数、完整队列与音量/静音状态；网络缓冲扩至 15 秒，弱网断流或卡顿自动退避续连不中断。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
-
-                                    <TextBlock Text="· 原生托盘、单实例防多开、云盘与全局热键" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="点 ✕ 隐入原生低功耗托盘（8–20 MB 内存、CPU &lt; 0.3%），重复打开自动唤醒已有窗口；新增网易云「音乐云盘」、歌单加歌、收藏专辑与自定义全局快捷键。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,12"/>
+                                    <TextBlock Text="· 播放与账号状态稳定性" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="修复跨音源同编号歌曲的标题、高亮和缓存混淆；隔离过期切歌与预加载任务，改进会话缓存失效、网络异常回退和本地缓冲下载。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,12"/>
 
                                     <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,0,0,10"/>
 
@@ -4115,7 +4195,7 @@
                             <TextBlock Text="关于 PureTune" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextSecondary}" Margin="4,0,0,8"/>
                             <Border Background="{DynamicResource ThemeSettingsCardBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1" CornerRadius="16" Padding="14" Margin="0,0,0,4">
                                 <StackPanel>
-                                    <TextBlock Text="PureTune v1.1.0 · .NET 10 Native WPF · BASS Gapless Engine" FontSize="11.5"
+                                    <TextBlock Text="PureTune v1.1.1 · .NET 10 Native WPF · BASS Gapless Engine" FontSize="11.5"
                                                Foreground="{DynamicResource ThemeTextSecondary}" Opacity="0.82" Margin="0,0,0,10"/>
                                     <Grid>
                                         <Button HorizontalAlignment="Left" Padding="8,4" ToolTip="点击复制 QQ 交流群号：760634229"

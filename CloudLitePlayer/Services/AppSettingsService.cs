@@ -7,7 +7,7 @@ namespace CloudLitePlayer.Services;
 
 public class AppSettings
 {
-    public const string CurrentAppVersion = "1.1.0";
+    public const string CurrentAppVersion = "1.1.1";
 
     public string LastSeenVersion { get; set; } = string.Empty;
     // RosePaper (默认绯红浅白), Porcelain, WarmSand, Carbon, PureBlack, Dynamic
@@ -68,6 +68,7 @@ public class SavedTrackSnapshot
     public MusicSource Source { get; set; } = MusicSource.Netease;
     public string ExternalId { get; set; } = string.Empty;
     public string MediaMid { get; set; } = string.Empty;
+    public string LocalFilePath { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Artists { get; set; } = string.Empty;
     public long PrimaryArtistId { get; set; }
@@ -86,6 +87,7 @@ public class SavedTrackSnapshot
         Source = t.Source,
         ExternalId = t.ExternalId,
         MediaMid = t.MediaMid,
+        LocalFilePath = t.LocalFilePath,
         Name = t.Name,
         Artists = t.Artists,
         PrimaryArtistId = t.PrimaryArtistId,
@@ -105,6 +107,7 @@ public class SavedTrackSnapshot
         Source = Source,
         ExternalId = ExternalId,
         MediaMid = MediaMid,
+        LocalFilePath = LocalFilePath,
         Name = Name,
         Artists = Artists,
         PrimaryArtistId = PrimaryArtistId,
