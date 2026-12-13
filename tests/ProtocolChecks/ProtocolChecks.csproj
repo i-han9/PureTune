@@ -14,5 +14,6 @@
     <Compile Include="../../CloudLitePlayer/Services/NeteaseAudioUrlPolicy.cs" Link="Services/NeteaseAudioUrlPolicy.cs" />
     <Compile Include="../../CloudLitePlayer/Services/NeteaseCrypto.cs" Link="Services/NeteaseCrypto.cs" />
     <Compile Include="../../CloudLitePlayer/Services/LrcParser.cs" Link="Services/LrcParser.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/PlaylistSongEditor.cs" Link="Production/PlaylistSongEditor.cs" />
   </ItemGroup>
 </Project>

@@ -591,6 +591,7 @@ public class NeteaseApiClient : IDisposable
                     TrackCount = item.TryGetProperty("trackCount", out var tc) ? tc.GetInt32() : 0,
                     CreatorName = creatorName,
                     Description = item.TryGetProperty("description", out var desc) ? desc.GetString() ?? "" : "",
+                    ExternalKind = item.TryGetProperty("specialType", out var type) && type.TryGetInt32(out int kind) ? kind : -1,
                     IsMine = creatorId == userId
                 });
             }
@@ -1000,11 +1001,24 @@ public class NeteaseApiClient : IDisposable
         return list;
     }
 
-    public async Task<List<TrackItem>> GetPlaylistTracksAsync(long playlistId, CancellationToken ct = default)
+    public async Task<List<TrackItem>> GetPlaylistTracksAsync(long playlistId, CancellationToken ct = default, bool requireComplete = false)
     {
         using var doc = await PostWeApiAsync("/weapi/v6/playlist/detail", new { id = playlistId, n = 1000, s = 8 }, ct);
         if (!doc.RootElement.TryGetProperty("playlist", out var pl))
+        {
+            if (requireComplete) throw new InvalidDataException("无法核对歌单内容");
             return [];
+        }
+        if (requireComplete)
+        {
+            if (!CurrentUser.IsLoggedIn || !pl.TryGetProperty("id", out var id) || id.GetInt64() != playlistId ||
+                !pl.TryGetProperty("userId", out var owner) || owner.GetInt64() != CurrentUser.UserId ||
+                !pl.TryGetProperty("specialType", out var kind) || kind.GetInt32() != 0)
+                throw new InvalidDataException("仅支持自己的普通歌单");
+            if (!pl.TryGetProperty("trackIds", out var entries) || entries.ValueKind != JsonValueKind.Array ||
+                !pl.TryGetProperty("trackCount", out var count) || count.GetInt32() != entries.GetArrayLength())
+                throw new InvalidDataException("无法核对歌单曲目");
+        }
 
         var trackIds = new List<long>();
         if (pl.TryGetProperty("trackIds", out var idsArr) && idsArr.ValueKind == JsonValueKind.Array)
@@ -1047,6 +1061,8 @@ public class NeteaseApiClient : IDisposable
         }).ToList();
 
         var batchResults = await Task.WhenAll(batchTasks);
+        if (requireComplete && batchResults.Sum(b => b.Count) != trackIds.Count)
+            throw new InvalidDataException("歌单未加载完整");
         var result = new List<TrackItem>(trackIds.Count);
         int index = 1;
         foreach (var part in batchResults)
@@ -1305,27 +1321,37 @@ public class NeteaseApiClient : IDisposable
         }
     }
 
-    public async Task<(bool Ok, bool AlreadyExists)> AddTrackToPlaylistAsync(long playlistId, long trackId, CancellationToken ct = default)
+    internal async Task<long> CreatePlaylistAsync(string name, bool privateList = false, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(name) || !CurrentUser.IsLoggedIn) return 0;
+        using var doc = await PostWeApiAsync("/weapi/playlist/create",
+            new { name = name.Trim(), privacy = privateList ? 10 : 0, type = "NORMAL" }, ct);
+        var root = doc.RootElement;
+        if (ReadInt(root, "code") != 200) return 0;
+        return root.TryGetProperty("playlist", out var pl) && pl.ValueKind == JsonValueKind.Object
+            ? ReadLong(pl, "id") : ReadLong(root, "id");
+    }
+
+    // Check ownership, complete membership and the exact starting order before replacing it.
+    internal async Task<bool> ChangePlaylistSongAsync(long playlistId, long trackId, bool add, CancellationToken ct = default)
     {
         if (!CurrentUser.IsLoggedIn || playlistId <= 0 || trackId <= 0)
-            return (false, false);
+            return false;
         try
         {
             using var doc = await PostWeApiAsync("/weapi/playlist/manipulate/tracks", new
             {
-                op = "add",
+                op = add ? "add" : "del",
                 pid = playlistId,
                 trackIds = $"[{trackId}]",
                 imme = "true"
             }, ct);
             int code = doc.RootElement.TryGetProperty("code", out var c) ? c.GetInt32() : 0;
-            if (code == 200) return (true, false);
-            if (code == 502) return (false, true);
-            return (false, false);
+            return code == 200;
         }
         catch
         {
-            return (false, false);
+            return false;
         }
     }
 

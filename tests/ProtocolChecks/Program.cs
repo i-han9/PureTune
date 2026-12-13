@@ -61,6 +61,38 @@ internal static partial class Program
     {
         try
         {
+            await Run("playlist move verifies the destination before removing the source", async () =>
+            {
+                var song = new TrackItem { Id = 20, Source = MusicSource.Netease };
+                var from = new PlaylistItem { Id = 1, IsMine = true, Source = song.Source };
+                var to = new PlaylistItem { Id = 2, IsMine = true, Source = song.Source };
+                var likes = new PlaylistItem { Id = 3, IsMine = true, Source = song.Source, ExternalKind = 5 };
+                var qq = new PlaylistItem { Id = -3, IsMine = true, Source = MusicSource.QQ, ExternalKind = 2, ExternalId = "19" };
+                var calls = new List<bool>();
+                List<TrackItem> source = [song], target = [];
+                bool allow = false;
+                var editor = new PlaylistSongEditor(
+                    list => Task.FromResult(list == from ? source : target),
+                    (list, item, add) =>
+                    {
+                        calls.Add(add);
+                        if (!allow) return Task.FromResult(false);
+                        if (add && list == to) target.Add(item);
+                        if (!add && list == from) source.Remove(item);
+                        return Task.FromResult(true);
+                    }, (_, _) => { });
+                await editor.EditAsync(song, from, likes);
+                await editor.EditAsync(song, from, qq);
+                Check(calls.Count == 0, "special and cross-source lists must be protected");
+                await editor.EditAsync(song, from, to);
+                Check(calls.SequenceEqual(new[] { true }) && source.Contains(song), "failed add must preserve source");
+                allow = true;
+                await editor.EditAsync(song, from, to);
+                Check(calls.SequenceEqual(new[] { true, true, false }) && source.Count == 0 && target.Single() == song, "move order");
+                await editor.EditAsync(song, null, to);
+                Check(calls.Count == 3, "skip duplicate");
+            });
+
             await Run("seven native v1 quality levels and encrypted PC identity", async () =>
             {
                 foreach (var quality in Enum.GetValues<AudioQuality>())

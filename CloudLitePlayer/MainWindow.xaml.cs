@@ -3725,6 +3725,8 @@ public partial class MainWindow : Window
     /// <summary>切换音源：两个音源不同时使用，切换后界面只服务于当前选中的那一个，全程平滑淡出/切换/上浮淡入。</summary>
     private async Task SwitchSourceAsync(MusicSource source)
     {
+        CreatePlaylistEditor.Visibility = Visibility.Collapsed;
+        AddToPlaylistPopup.IsOpen = false;
         if (_activeSource == source)
         {
             ShowToast(_activeSource == MusicSource.QQ ? "当前音源：QQ 音乐" : "当前音源：网易云音乐");
@@ -4949,53 +4951,6 @@ public partial class MainWindow : Window
         if (sender is not FrameworkElement fe || fe.Tag is not TrackItem track)
             return;
         OpenAddToPlaylistPopup(fe, track);
-    }
-
-    private void OpenAddToPlaylistPopup(FrameworkElement anchor, TrackItem track)
-    {
-        if (track.Source == MusicSource.QQ)
-        {
-            ShowToast("QQ 音乐暂不支持通过接口写入歌单");
-            return;
-        }
-
-        if (!_api.CurrentUser.IsLoggedIn)
-        {
-            ShowToast("请先扫码登录网易云后再收藏到歌单");
-            return;
-        }
-
-        _pendingAddTrack = track;
-        AddToPlaylistSongText.Text = $"{track.Name} - {track.Artists}";
-        var targets = _createdPlaylists.Where(p => p.Source == MusicSource.Netease && p.Id > 0).ToList();
-        AddToPlaylistList.ItemsSource = targets;
-        AddToPlaylistEmptyText.Visibility = targets.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        AddToPlaylistPopup.PlacementTarget = anchor;
-        AddToPlaylistPopup.IsOpen = true;
-    }
-
-    private async void AddToPlaylistTarget_Click(object sender, RoutedEventArgs e)
-    {
-        AddToPlaylistPopup.IsOpen = false;
-        if (sender is not FrameworkElement fe || fe.Tag is not PlaylistItem playlist || _pendingAddTrack == null)
-            return;
-
-        var track = _pendingAddTrack;
-        var (ok, alreadyExists) = await _api.AddTrackToPlaylistAsync(playlist.Id, track.Id);
-        if (ok)
-        {
-            playlist.TrackCount++;
-            _playlistMemoryCache.Remove($"pl_{playlist.Id}");
-            ShowToast($"已收藏《{track.Name}》到「{playlist.Name}」");
-        }
-        else if (alreadyExists)
-        {
-            ShowToast($"《{track.Name}》已在「{playlist.Name}」中");
-        }
-        else
-        {
-            ShowToast("收藏到歌单失败，请稍后重试");
-        }
     }
 
     private void LocateCurrentTrackBtn_Click(object sender, RoutedEventArgs e)

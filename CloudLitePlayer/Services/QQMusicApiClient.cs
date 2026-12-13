@@ -50,6 +50,8 @@ public sealed class QQMusicApiClient : IDisposable
     /// <summary>本会话是否已从服务端拉取过一次最新账号资料（昵称/头像/VIP/EncUin）。</summary>
     public bool ProfileSyncedThisSession => _profileSyncedThisSession;
 
+    internal string PlaylistAccount => _uin;
+
     /// <summary>是否已登录：只看音乐站票据，qrsig 之类的过程 Cookie 不算。</summary>
     public bool HasCookie =>
         !string.IsNullOrEmpty(ReadCookie("qm_keyst", "https://u.y.qq.com")
@@ -1733,7 +1735,8 @@ public sealed class QQMusicApiClient : IDisposable
     }
 
     /// <summary>取一个 QQ 歌单的歌曲；"我喜欢" 走 dirid=201 + disstid=0。</summary>
-    public async Task<List<TrackItem>> GetPlaylistSongsAsync(string externalId, int dirId = 0, CancellationToken ct = default)
+    public async Task<List<TrackItem>> GetPlaylistSongsAsync(string externalId, int dirId = 0, CancellationToken ct = default,
+        bool requireComplete = false, long verifySongId = 0)
     {
         bool liked = string.Equals(externalId, "liked", StringComparison.OrdinalIgnoreCase);
         long disstid = liked ? 0 : long.TryParse(externalId, out var d) ? d : 0;
@@ -1753,7 +1756,7 @@ public sealed class QQMusicApiClient : IDisposable
         // 歌单是分页的：一页最多 100 首，一直翻到 total_song_num 为止，
         // 否则"我喜欢"永远只显示 100 首。
         var songs = new List<TrackItem>();
-        int total = 0;
+        int total = -1;
         int begin = 0;
         const int maxSongs = 4000;
 
@@ -1766,31 +1769,48 @@ public sealed class QQMusicApiClient : IDisposable
             int code = GetInt(doc.RootElement, "req_1", "code");
             if (code != 0)
             {
-                if (songs.Count > 0) break;
+                if (songs.Count > 0 && !requireComplete) break;
                 throw new InvalidOperationException($"QQ 音乐歌单读取失败（code {code}）");
             }
 
-            if (total == 0 && TryPath(doc.RootElement, out var totalEl, "req_1", "data", "total_song_num")
-                && totalEl.ValueKind == JsonValueKind.Number
-                && totalEl.TryGetInt32(out var totalValue))
-                total = totalValue;
+            if (TryField(doc.RootElement, out var count, "req_1", "data", "total_song_num")
+                && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out int reported))
+            {
+                if (requireComplete && total >= 0 && reported != total)
+                    throw new InvalidOperationException("歌单读取期间发生了变化");
+                total = reported;
+            }
+            bool hasPage = TryField(doc.RootElement, out var page, "req_1", "data", "songlist");
+            if (requireComplete)
+            {
+                if (!TryField(doc.RootElement, out var status, "req_1", "code") || status.ValueKind != JsonValueKind.Number)
+                    throw new InvalidOperationException("无法核对 QQ 音乐歌单状态");
+                // Empty playlists can omit the array altogether.
+                if (begin == 0 && total == 0 && (!hasPage || page.ValueKind == JsonValueKind.Null))
+                    return songs;
+                if (page.ValueKind != JsonValueKind.Array)
+                    throw new InvalidOperationException("无法核对 QQ 音乐歌单内容");
+            }
+            if (page.ValueKind != JsonValueKind.Array || page.GetArrayLength() == 0) break;
 
-            int added = 0;
-            foreach (var s in Children(doc.RootElement, "req_1", "data", "songlist"))
+            // QQ includes unavailable entries with just a numeric ID. They
+            // occupy a page slot, even though the player cannot display them.
+            foreach (var s in page.EnumerateArray())
             {
                 var track = MapSong(s);
-                if (track == null) continue;
-                songs.Add(track);
-                added++;
+                if (track != null) songs.Add(track);
+                else if (requireComplete && (GetLong(s, "id") <= 0 || -GetLong(s, "id") == verifySongId))
+                    throw new InvalidOperationException("无法核对这首歌曲的状态");
             }
 
-            if (added == 0) break;
-
-            begin += PageSize;
-            if ((total > 0 && begin >= total) || begin >= maxSongs) break;
-            if (added < PageSize && total <= 0) break;
+            int received = page.GetArrayLength();
+            begin += received;
+            if ((total >= 0 && begin >= total) || begin >= maxSongs) break;
+            if (received < PageSize && total < 0) break;
         }
 
+        if (requireComplete && (total >= 0 ? begin != total : begin >= maxSongs))
+            throw new InvalidOperationException("歌单未读取完整，已暂停操作");
         return songs;
     }
 
@@ -1919,39 +1939,48 @@ public sealed class QQMusicApiClient : IDisposable
         return false;
     }
 
-    /// <summary>收藏/取消收藏单曲到"我喜欢"（QQ 的私有写接口，会真实修改账号数据）。</summary>
-    public async Task<bool> SetSongLikedAsync(long songId, int songType, bool liked, CancellationToken ct = default)
+    internal async Task<int> CreatePlaylistAsync(string name, CancellationToken ct = default)
     {
-        if (songId <= 0)
-            return false;
+        if (string.IsNullOrWhiteSpace(name) || !HasCookie) return 0;
+        using var doc = await PostAndroidAsync("music.musicasset.PlaylistBaseWrite", "AddPlaylist",
+            new { dirName = name.Trim() }, ct);
+        if (!TryField(doc.RootElement, out var data, "req_1", "data") ||
+            GetInt(data, "retCode") != 0 || !data.TryGetProperty("result", out var result) ||
+            result.ValueKind != JsonValueKind.Object) return 0;
+        int dir = GetInt(result, "dirId");
+        return dir == 201 ? 0 : dir;
+    }
 
-        var param = new Dictionary<string, object?>
+    internal Task<bool> ChangePlaylistSongAsync(PlaylistItem playlist, TrackItem song, bool add, CancellationToken ct = default)
+    {
+        if (!playlist.IsMine || playlist.Source != MusicSource.QQ || song.Source != MusicSource.QQ ||
+            playlist.ExternalKind <= 0 || playlist.ExternalKind == 201 ||
+            !long.TryParse(playlist.ExternalId, out long tid) || tid <= 0 || song.Id >= 0)
+            return Task.FromResult(false);
+
+        return WriteSongAsync(playlist.ExternalKind, tid, -song.Id, 0, add, ct);
+    }
+
+    public Task<bool> SetSongLikedAsync(long songId, int songType, bool liked, CancellationToken ct = default) =>
+        WriteSongAsync(201, 0, songId, songType, liked, ct);
+
+    // This is the logged-in music client service. A successful HTTP status alone
+    // says nothing about permission to edit a particular playlist.
+    private async Task<bool> WriteSongAsync(int directory, long tid, long songId, int songType, bool add, CancellationToken ct)
+    {
+        if (songId <= 0 || !HasCookie) return false;
+        var param = new
         {
-            ["dirId"] = 201,
-            ["tid"] = 0,
-            ["bFmtUtf8"] = true,
-            ["v_songInfo"] = new[]
-            {
-                new Dictionary<string, object?> { ["songId"] = songId, ["songType"] = songType }
-            }
+            dirId = directory, tid, bFmtUtf8 = true,
+            v_songInfo = new[] { new { songId, songType } }
         };
-
         try
         {
             using var doc = await PostAndroidAsync("music.musicasset.PlaylistDetailWrite",
-                liked ? "AddSonglist" : "DelSonglist", param, ct);
-
-            int code = GetInt(doc.RootElement, "req_1", "code");
-            int retCode = 0;
-            if (doc.RootElement.TryGetProperty("req_1", out var req) &&
-                req.TryGetProperty("data", out var data) &&
-                data.TryGetProperty("retCode", out var rc) &&
-                rc.TryGetInt32(out var rcValue))
-            {
-                retCode = rcValue;
-            }
-
-            return code == 0 && retCode == 0;
+                add ? "AddSonglist" : "DelSonglist", param, ct);
+            return TryField(doc.RootElement, out var code, "req_1", "code") && code.TryGetInt32(out int status) &&
+                status == 0 && (!TryField(doc.RootElement, out var result, "req_1", "data", "retCode") ||
+                (result.TryGetInt32(out int ret) && ret == 0));
         }
         catch
         {
@@ -2624,6 +2653,17 @@ public sealed class QQMusicApiClient : IDisposable
     }
 
     /// <summary>取嵌套对象里的字符串（外层对象 → 内层字段）。</summary>
+    private static bool TryField(JsonElement root, out JsonElement value, params string[] path)
+    {
+        value = root;
+        foreach (var key in path)
+        {
+            if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty(key, out value))
+                return false;
+        }
+
+        return true;
+    }
     private static string GetString(JsonElement el, string outer, string inner)
         => el.ValueKind == JsonValueKind.Object &&
            el.TryGetProperty(outer, out var o) &&
