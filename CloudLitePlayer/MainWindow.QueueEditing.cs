@@ -8,6 +8,7 @@ namespace CloudLitePlayer;
 public partial class MainWindow
 {
     private int _queueResetGeneration;
+    private int _queueWriteRevision;
     private readonly object _queueWriteLock = new();
 
     private void QueueMutationCompleted()
@@ -38,6 +39,8 @@ public partial class MainWindow
     {
         ++_transportRevision;
         ++_queueResetGeneration;
+        Interlocked.Increment(ref _queueWriteRevision);
+        _settings.QueueCleared = true;
         _playTrackCts?.Cancel();
         _reconnectCts?.Cancel();
         _qualityChangeCts?.Cancel();

@@ -42,6 +42,8 @@ internal static class Program
 
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             Run(nameof(CheckReconnectTransport), CheckReconnectTransport);
+            Run(nameof(CheckCoverQueue), CheckCoverQueue);
+            Run(nameof(CheckLyricControls), CheckLyricControls);
             Run(nameof(CheckPlayingFlags), CheckPlayingFlags);
             Run(nameof(CheckTrackChanges), CheckTrackChanges);
             Run(nameof(CheckZeroTrackChanges), CheckZeroTrackChanges);
@@ -59,6 +61,80 @@ internal static class Program
             Console.Error.WriteLine(error);
             return 1;
         }
+    }
+
+    private static void CheckLyricControls(WindowFixture fixture)
+    {
+        var window = fixture.Window;
+        var settings = (AppSettings)Get(window, "_settings")!;
+        settings.EnableLyricBlur = true;
+        settings.GlobalLyricOffsetSteps = 2;
+        settings.SongLyricOffsetSteps = new() { ["Netease:id:1"] = -1 };
+        var track = Track(MusicSource.Netease, 1, "Timing");
+        fixture.Select(track, [track]);
+        fixture.ChangeTrack(track);
+        Check((TimeSpan)Get(window, "_lyricOffset")! == TimeSpan.FromMilliseconds(100), "combine global and song offsets");
+        var other = Track(MusicSource.QQ, 1, "Other");
+        fixture.Select(other, [other]);
+        fixture.ChangeTrack(other);
+        Check((TimeSpan)Get(window, "_lyricOffset")! == TimeSpan.FromMilliseconds(200), "do not leak offsets across providers");
+
+        var lines = Enumerable.Range(0, 50).Select(i => new LyricLine { Time = TimeSpan.FromSeconds(i) }).ToList();
+        Set(window, "_lyrics", lines);
+        Set(window, "_activeLyricIndex", 12);
+        Set(window, "_lyricReturnTimer", new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) });
+        Call(window, "RefreshLyricDepth");
+        Check(lines[12].BlurRadius == 0 && lines[13].BlurRadius > 0, "normal playback depth");
+        Call(window, "BeginLyricBrowse");
+        Check(lines.All(line => line.BlurRadius == 0), "browsing clears all lyric blur");
+        Call(window, "EndLyricBrowse", false);
+        Check(lines[12].BlurRadius == 0 && lines[13].BlurRadius > 0, "restore playback depth");
+        settings.EnableLyricBlur = false;
+        Call(window, "BeginLyricBrowse");
+        Call(window, "EndLyricBrowse", false);
+        Check(lines.All(line => line.BlurRadius == 0), "honor disabled blur after browsing");
+    }
+
+    private static void CheckCoverQueue(WindowFixture fixture)
+    {
+        var window = fixture.Window;
+        Set(window, "_monitorRefreshHz", 160);
+        Set(window, "_idleHideTimer", new DispatcherTimer());
+        Set(window, "_globalSmoothScrolls", new Dictionary<ScrollViewer, (double, double)>());
+        var rows = Enumerable.Range(1, 2000).Select(i => Track(MusicSource.QQ, i, "Track " + i)).ToList();
+        fixture.Select(rows[0], rows);
+        var list = fixture.Control<ListBox>("CoverQueueList");
+        var panel = fixture.Control<Grid>("CoverQueuePanel");
+        Call(window, "SetCoverQueue", true, false);
+        panel.Measure(new Size(360, 420));
+        panel.Arrange(new Rect(0, 0, 360, 420));
+        panel.UpdateLayout();
+        Check(panel.Visibility == Visibility.Visible && panel.IsHitTestVisible, "queue opens in isolated window");
+        Check(list.Items.Count == rows.Count && ReferenceEquals(list.SelectedItem, rows[0]), "shared queue and current track");
+        Check(list.ItemContainerGenerator.ContainerFromIndex(0) != null &&
+            list.ItemContainerGenerator.ContainerFromIndex(1000) == null, "long queues only materialize viewport rows");
+        Call(window, "SetCoverQueue", false, false);
+        Check(panel.Visibility == Visibility.Collapsed && !panel.IsHitTestVisible, "closing disables the queue");
+        Call(window, "SetCoverQueue", true, true);
+        Call(window, "SetCoverQueue", false, true);
+        Call(window, "SetCoverQueue", true, true);
+        Check(panel.IsHitTestVisible && list.Items.Count == rows.Count, "rapid reversal keeps queue interactive");
+        Call(window, "SetCoverQueue", false, false);
+        Check(list.ItemContainerGenerator.ContainerFromIndex(0) != null, "reopening reuses visible queue rows");
+        Call(window, "RefreshCoverQueue", true);
+        Check(list.ItemsSource == null, "discard hidden queue bindings on mutation");
+        var player = (AudioPlayerService)Get(window, "_player")!;
+        for (int i = 0; i < 100; ++i)
+            if (!player.MoveQueuedTrack(rows[0], i % 2 == 0 ? rows.Count - 1 : 0))
+                throw new InvalidOperationException("reorder failed");
+        Check(ReferenceEquals(player.CurrentTrack, rows[0]) && player.Queue.SequenceEqual(rows), "reorders preserve playback identity");
+        Check(player.RemoveFromQueue(rows[5]).Removed && !player.Queue.Contains(rows[5]), "remove a queued track");
+        player.ClearQueue();
+        Check(player.Queue.Count == 0 && player.CurrentTrack == null, "empty queue resets playback selection");
+        ((AppSettings)Get(window, "_settings")!).QueueCleared = true;
+        Set(window, "_recentTracks", new List<TrackItem> { rows[0] });
+        Call(window, "RestoreLastPlayedTrack", new object[] { null! });
+        Check(player.CurrentTrack == null, "recent history cannot repopulate a deliberately cleared queue");
     }
 
     private static void CheckPlayingFlags(WindowFixture fixture)

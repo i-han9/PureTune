@@ -27,7 +27,7 @@ public partial class MainWindow
             SetImmersiveIdleState(false);
             _idleHideTimer.Stop();
             CoverQueuePanel.Visibility = Visibility.Visible;
-            RefreshCoverQueue(queueChanged: true);
+            RefreshCoverQueue();
         }
         ImmersiveTrackInfoPanel.IsHitTestVisible = !open;
         Tween(ImmersiveTrackInfoPanel, OpacityProperty, open ? 0 : 1);
@@ -46,7 +46,6 @@ public partial class MainWindow
         {
             if (generation != _coverQueueGeneration || _coverQueueOpen) return;
             CoverQueuePanel.Visibility = Visibility.Collapsed;
-            CoverQueueList.ItemsSource = null;
         });
         if (!open && _isLyricsViewOpen) SyncImmersiveAutoHideTimer();
 
@@ -82,7 +81,12 @@ public partial class MainWindow
 
     private void RefreshCoverQueue(bool queueChanged = false)
     {
-        if (!_coverQueueOpen) return;
+        if (!_coverQueueOpen)
+        {
+            // 反复展开时复用可见行。队列已变化或离开歌词页时才解除绑定。
+            if (queueChanged && CoverQueueList?.ItemsSource != null) CoverQueueList.ItemsSource = null;
+            return;
+        }
         var current = _player.CurrentTrack;
         bool scrollToCurrent = !ReferenceEquals(CoverQueueList.SelectedItem, current)
             || !ReferenceEquals(CoverQueueList.ItemsSource, _player.Queue);

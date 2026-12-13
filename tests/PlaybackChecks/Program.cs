@@ -37,6 +37,28 @@ internal static class Program
         await NormalCommitRace(dispose: true);
         await HotCommitCancellation();
         await NativePreloadIdentityAndSession();
+        await ExclusiveOutputChecks();
+        MetadataChecks.Run(Check);
+    }
+
+    private static async Task ExclusiveOutputChecks()
+    {
+        using var engine = new BassGaplessEngine();
+        await engine.PlayAsync(Track(42), "local", true, null, true, CancellationToken.None);
+        engine.RequestExclusive(true);
+        Check(SpinWait.SpinUntil(() => engine.ExclusiveActive, 2000), "acquire exclusive output when playing");
+        engine.Pause();
+        Check(SpinWait.SpinUntil(() => !engine.ExclusiveActive, 2000) && engine.ExclusiveRequested,
+            "pause releases exclusive output and retains preference");
+        engine.Resume();
+        Check(SpinWait.SpinUntil(() => engine.ExclusiveActive, 2000), "resume reacquires exclusive output");
+        for (int i = 0; i < 20; ++i)
+        {
+            engine.Pause();
+            engine.Resume();
+        }
+        engine.RequestExclusive(false);
+        Check(SpinWait.SpinUntil(() => !engine.ExclusiveActive, 2000) && engine.IsPlaying, "return to shared playback");
     }
 
     private static async Task PreparationRetries()

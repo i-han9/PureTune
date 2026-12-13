@@ -1175,7 +1175,7 @@ public partial class MainWindow : Window
     /// <summary>启动时将上次听到的歌曲恢复到播控栏与播放队列（仅展示与预备，不自动出声）。</summary>
     private void RestoreLastPlayedTrack(StartupCacheData? cached)
     {
-        if (_player.CurrentTrack != null)
+        if (_settings.QueueCleared || _player.CurrentTrack != null)
             return;
 
         var lastTrack = cached?.LastPlayedTrack ?? _recentTracks.FirstOrDefault();
@@ -5448,11 +5448,11 @@ public partial class MainWindow : Window
             _lastSavedQueueKey = key;
             var snapshot = q.ToList();
             string srcName = _queueSourceName;
-            int generation = _queueResetGeneration;
+            int revision = Interlocked.Increment(ref _queueWriteRevision);
             _ = Task.Run(() =>
             {
                 lock (_queueWriteLock)
-                    if (generation == _queueResetGeneration)
+                    if (revision == Volatile.Read(ref _queueWriteRevision))
                         AppSettingsService.SaveLastQueue(srcName, snapshot, activeTrackId);
             });
         }
@@ -6432,6 +6432,7 @@ public partial class MainWindow : Window
 
     private void OnTrackChanged(TrackItem track)
     {
+        _settings.QueueCleared = false;
         _taskbarPreview.SetTrack(track);
         RefreshCoverQueue();
         _lyricTimingTrackKey = LyricTimingKey(track);
@@ -7336,9 +7337,10 @@ public partial class MainWindow : Window
         _isLyricsViewOpen = false;
         if (!_isInLowPowerBackground)
             MainShellGrid.Visibility = Visibility.Visible;
+        SetCoverQueue(false, animate: false);
+        CoverQueueList.ItemsSource = null;
         if (_isCoverFocusMode)
-            SetCoverQueue(false, animate: false);
-        SetCoverFocusMode(false, animate: false);
+            SetCoverFocusMode(false, animate: false);
         UpdateNavIndicators();
         StopSmoothScroll();
         StopCoverRhythm();

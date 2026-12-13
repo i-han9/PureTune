@@ -44,6 +44,7 @@ public class AppSettings
     public string HotkeyVolDown { get; set; } = "Ctrl+Shift+Down";
     public double Volume { get; set; } = 0.75;
     public bool IsMuted { get; set; } = false;
+    public bool QueueCleared { get; set; }
     public SavedTrackSnapshot? LastTrack { get; set; }
     public double LastPositionSeconds { get; set; } = 0;
     public int LastPlayMode { get; set; } = 0;

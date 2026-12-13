@@ -61,6 +61,46 @@ internal static partial class Program
     {
         try
         {
+            await Run("playlist creation and edit requests use the selected personal playlist", async () =>
+            {
+                var paths = new List<string>();
+                var handler = new Fake((request, _, _) =>
+                {
+                    paths.Add(request.RequestUri!.AbsolutePath);
+                    return Task.FromResult(Json(new { code = 200, playlist = new { id = 42 } }));
+                });
+                using var netease = Client(handler);
+                Check(await netease.CreatePlaylistAsync("test") == 0 && handler.Calls == 0, "requires login");
+                netease.CurrentUser.UserId = 1;
+                Check(await netease.CreatePlaylistAsync(" 测试 ") == 42, "created playlist ID");
+                Check(await netease.ChangePlaylistSongAsync(42, 7, true), "add song");
+                Check(await netease.ChangePlaylistSongAsync(42, 7, false), "remove song");
+                Check(paths.Count == 3 && paths[0].EndsWith("/playlist/create") &&
+                    paths.Skip(1).All(p => p.EndsWith("/playlist/manipulate/tracks")), "NetEase playlist endpoints");
+
+                var methods = new List<string>();
+                using var qq = new QQMusicApiClient(new Fake((_, body, _) =>
+                {
+                    using var doc = JsonDocument.Parse(body);
+                    var req = doc.RootElement.GetProperty("req_1");
+                    var param = req.GetProperty("param");
+                    methods.Add(req.GetProperty("method").GetString()!);
+                    if (methods.Count == 1)
+                        Check(param.GetProperty("dirName").GetString() == "测试", "QQ name");
+                    else
+                        Check(param.GetProperty("dirId").GetInt32() == 7 && param.GetProperty("tid").GetInt64() == 123 &&
+                            param.GetProperty("v_songInfo")[0].GetProperty("songId").GetInt64() == 8, "QQ playlist and song IDs");
+                    return Task.FromResult(Json(new { req_1 = new { code = 0, data = new { retCode = 0, result = new { dirId = 7 } } } }));
+                }));
+                var field = typeof(QQMusicApiClient).GetField("_cookies", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+                ((CookieContainer)field.GetValue(qq)!).Add(new Uri("https://u.y.qq.com"), new Cookie("qm_keyst", "mock"));
+                Check(await qq.CreatePlaylistAsync(" 测试 ") == 7, "QQ created directory ID");
+                var playlist = new PlaylistItem { IsMine = true, Source = MusicSource.QQ, ExternalKind = 7, ExternalId = "123" };
+                var item = new TrackItem { Source = MusicSource.QQ, Id = -8 };
+                Check(await qq.ChangePlaylistSongAsync(playlist, item, true) && await qq.ChangePlaylistSongAsync(playlist, item, false), "QQ add/remove");
+                Check(methods.SequenceEqual(new[] { "AddPlaylist", "AddSonglist", "DelSonglist" }), "QQ playlist methods");
+            });
+
             await Run("playlist move verifies the destination before removing the source", async () =>
             {
                 var song = new TrackItem { Id = 20, Source = MusicSource.Netease };
