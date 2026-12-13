@@ -270,6 +270,13 @@ public static class AppSettingsService
         "CloudLitePlayer",
         "last_queue.json");
 
+    public static void ClearLastQueue()
+    {
+        try { File.Delete(LastQueuePath); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     public static void SaveLastQueue(string sourceName, IReadOnlyList<TrackItem> queue, long activeTrackId)
     {
         try

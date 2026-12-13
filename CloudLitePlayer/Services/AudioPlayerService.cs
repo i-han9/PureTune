@@ -426,6 +426,30 @@ public class AudioPlayerService : IDisposable
     }
 
     /// <summary>从待播队列中移除指定曲目（同时从原始顺序备份中移除，切回顺序播放也不会复活）。</summary>
+    public bool MoveQueuedTrack(TrackItem track, int target)
+    {
+        int from = _queue.IndexOf(track);
+        if (from < 0 || target < 0 || target >= _queue.Count || from == target) return false;
+        var current = CurrentTrack;
+        _queue.RemoveAt(from);
+        _queue.Insert(target, track);
+        _currentIndex = current == null ? -1 : _queue.IndexOf(current);
+        if (Mode != PlayMode.Shuffle) _originalQueue = [.. _queue];
+        InvalidatePreload();
+        PlaybackOrderChanged?.Invoke();
+        return true;
+    }
+
+    public void ClearQueue()
+    {
+        foreach (var item in _queue) item.IsPlaying = false;
+        _queue.Clear();
+        _originalQueue.Clear();
+        _currentIndex = -1;
+        StopImmediatelyForSwitch();
+        PlaybackOrderChanged?.Invoke();
+    }
+
     public (bool Removed, bool WasCurrent, TrackItem? NextToPlay) RemoveFromQueue(TrackItem track)
     {
         if (track == null || _queue.Count == 0)
