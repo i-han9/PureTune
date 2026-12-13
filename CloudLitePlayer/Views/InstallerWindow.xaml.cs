@@ -21,7 +21,7 @@ public partial class InstallerWindow : Window
     {
         InitializeComponent();
 
-        _selfExe = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
+        _selfExe = Services.AppPaths.ExecutablePath ?? Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
         var initialDir = ResolveInitialInstallDir();
         ApplyInstallDir(initialDir);
     }
@@ -47,13 +47,13 @@ public partial class InstallerWindow : Window
                 .FirstOrDefault();
 
             if (nonCDrive != null)
-                return Path.Combine(nonCDrive.RootDirectory.FullName, "PureTune");
+                return Path.Combine(nonCDrive.RootDirectory.FullName, "Program Files", "PureTune");
         }
         catch { }
 
         // 3. Fallback only if machine has only a C: drive
         return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
             "PureTune");
     }
 

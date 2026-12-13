@@ -48,6 +48,9 @@ public sealed class TrayIconService : IDisposable
     public event Action? PlayPauseRequested;
     public event Action? NextTrackRequested;
     public event Action? ExitRequested;
+    public event Action<bool>? VisibilityChanged;
+
+    public bool IsVisible => _added && !_disposed;
 
     public TrayIconService(IntPtr hwnd, Func<bool> isPlayingProvider)
     {
@@ -80,8 +83,11 @@ public sealed class TrayIconService : IDisposable
             _tooltip = TruncateTooltip(tooltip);
 
         var nid = CreateNotifyData();
-        if (Shell_NotifyIconW(_added ? NIM_MODIFY : NIM_ADD, ref nid))
-            _added = true;
+        bool visible = Shell_NotifyIconW(_added ? NIM_MODIFY : NIM_ADD, ref nid);
+        if (!visible && _added)
+            visible = Shell_NotifyIconW(NIM_ADD, ref nid);
+        _added = visible;
+        VisibilityChanged?.Invoke(IsVisible);
     }
 
     public void UpdateTooltip(string tooltip)
@@ -223,6 +229,16 @@ public sealed class TrayIconService : IDisposable
         public IntPtr hIcon;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
         public string szTip;
+        public uint dwState;
+        public uint dwStateMask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string szInfo;
+        public uint uTimeoutOrVersion;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+        public string szInfoTitle;
+        public uint dwInfoFlags;
+        public Guid guidItem;
+        public IntPtr hBalloonIcon;
     }
 
     [StructLayout(LayoutKind.Sequential)]

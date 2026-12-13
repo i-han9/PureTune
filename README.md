@@ -116,7 +116,7 @@ dotnet publish CloudLitePlayer/CloudLitePlayer.csproj -c Release -r win-x64 --se
      - **.NET 10 / WPF**（Microsoft）：MIT License
 
 6. **隐私与用户责任**
-   - 本项目**不含任何数据采集、行为遥测或第三方统计上报**；用户登录凭证（Session / Cookie）、本地设置与封面缩略图缓存仅保存在用户本机 `%AppData%\CloudLitePlayer\` 目录中，作者无法也不会获取您的任何账号信息。
+   - 本项目**不含任何数据采集、行为遥测或第三方统计上报**。用户登录凭证（Session / Cookie）、本地设置与封面缩略图缓存保存在本机 `PureTune.exe` 同级的 `Data` 目录中，临时音频保存在 `Data\Temp`。作者无法也不会获取您的任何账号信息。
    - 用户在使用本项目时，应自觉遵守所在国家或地区的法律法规及所接入音乐平台的用户服务协议。下载、编译或使用本项目即视为您已充分理解并同意上述全部声明，因违反相关法律法规或平台协议所产生的一切后果由使用者本人承担。
 
 ---

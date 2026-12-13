@@ -4,16 +4,13 @@ using System.Text;
 namespace CloudLitePlayer.Services;
 
 /// <summary>
-/// 轻量诊断日志（%APPDATA%\CloudLitePlayer\logs\app.log），自动 512KB 滚动轮转，
+/// 轻量诊断日志（Data\logs\app.log），自动 512KB 滚动轮转，
 /// 不记录 Cookie / Token 等敏感信息，配合根目录「收集诊断日志.bat」一键打包排查问题。
 /// </summary>
 public static class DiagnosticLogger
 {
     private static readonly object Sync = new();
-    private static readonly string LogDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "CloudLitePlayer",
-        "logs");
+    private static readonly string LogDir = Path.Combine(AppPaths.DataDirectory, "logs");
     private static readonly string LogFile = Path.Combine(LogDir, "app.log");
     private static readonly string PrevLogFile = Path.Combine(LogDir, "app.prev.log");
     private const long MaxBytes = 512 * 1024;

@@ -1,9 +1,9 @@
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
-using System.Windows.Threading;
 using CloudLitePlayer.Services;
 
 namespace CloudLitePlayer.Helpers;
@@ -23,6 +23,7 @@ public static class AsyncImage
     private const int MaxCommitsPerFrame = 3;
     private static readonly Queue<(Image Img, string Url, int Size, BitmapImage Bmp)> PendingCommits = new();
     private static bool _drainScheduled;
+    private static TimeSpan? _lastCommitFrame;
 
     private static DoubleAnimation CreateFrozenFadeIn()
     {
@@ -136,11 +137,14 @@ public static class AsyncImage
             return;
 
         _drainScheduled = true;
-        img.Dispatcher.BeginInvoke(DispatcherPriority.Background, DrainPendingCommits);
+        CompositionTarget.Rendering += DrainPendingCommits;
     }
 
-    private static void DrainPendingCommits()
+    private static void DrainPendingCommits(object? sender, EventArgs e)
     {
+        var frame = ((RenderingEventArgs)e).RenderingTime;
+        if (_lastCommitFrame == frame) return;
+        _lastCommitFrame = frame;
         int committed = 0;
         while (PendingCommits.Count > 0 && committed < MaxCommitsPerFrame)
         {
@@ -163,15 +167,8 @@ public static class AsyncImage
             committed++;
         }
 
-        if (PendingCommits.Count > 0)
-        {
-            var disp = Application.Current?.Dispatcher;
-            if (disp != null)
-            {
-                disp.BeginInvoke(DispatcherPriority.Background, DrainPendingCommits);
-                return;
-            }
-        }
+        if (PendingCommits.Count > 0) return;
+        CompositionTarget.Rendering -= DrainPendingCommits;
 
         _drainScheduled = false;
     }

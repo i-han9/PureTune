@@ -1,0 +1,204 @@
+using CloudLitePlayer.Models;
+using CloudLitePlayer.Services;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+
+namespace CloudLitePlayer;
+
+public partial class MainWindow
+{
+    private TrackItem? _insertAfter;
+    private bool _menuFromQueue;
+    private readonly object _queueSaveLock = new();
+    private long _queueSaveGeneration;
+
+    private void QueueRow_RightClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is not DependencyObject node ||
+            ItemsControl.ContainerFromElement((ListBox)sender, node) is not ListBoxItem { DataContext: TrackItem track } row) return;
+        e.Handled = true;
+        OpenSongActions(row, track, PlacementMode.MousePoint, fromQueue: true);
+    }
+
+    private async void MenuNext_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editSong is not { } song) return;
+        AddToPlaylistPopup.IsOpen = false;
+        await EnqueueNextAsync(song);
+    }
+
+    private void MenuAppend_Click(object sender, RoutedEventArgs e)
+    {
+        if (_menuFromQueue) OpenQueuePicker(_editSong);
+        else if (_editSong is { } track) AppendSong(track, null);
+    }
+
+    private void QueueAdd_Click(object sender, RoutedEventArgs e)
+    {
+        _editSong = null;
+        _menuFromQueue = false;
+        SongMenuTrack.Visibility = QueueRemoveAction.Visibility = QueueMenuActions.Visibility = Visibility.Collapsed;
+        OpenQueuePicker(null);
+        PlaceSongMenu((FrameworkElement)sender, PlacementMode.Bottom);
+    }
+
+    private void OpenQueuePicker(TrackItem? after)
+    {
+        _insertAfter = after;
+        QueuePicker.Visibility = Visibility.Visible;
+        PlaylistActions.Visibility = SongMenuBody.Visibility = QueueRemoveAction.Visibility = QueueMenuActions.Visibility = Visibility.Collapsed;
+        QueuePickerHeader.Text = (after == null ? "添加到队尾" : "插到这首歌之后") + " · 筛选当前页面歌曲";
+        QueueFilter.Clear();
+        FilterQueueCandidates();
+        Dispatcher.BeginInvoke(() => QueueFilter.Focus());
+    }
+
+    private void QueueFilter_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (QueueCandidates != null) FilterQueueCandidates();
+    }
+
+    private void FilterQueueCandidates()
+    {
+        string text = QueueFilter.Text.Trim();
+        var existing = _player.Queue.Select(t => (t.Source, t.Id)).ToHashSet();
+        var choices = _allTracksInView.Where(t => !existing.Contains((t.Source, t.Id)) &&
+            (text.Length == 0 || t.Name.Contains(text, StringComparison.OrdinalIgnoreCase) ||
+             t.Artists.Contains(text, StringComparison.OrdinalIgnoreCase))).ToList();
+        QueueCandidates.ItemsSource = choices;
+        QueuePickerEmpty.Visibility = choices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void QueuePick_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TrackItem track }) AppendSong(track, _insertAfter);
+    }
+
+    private void AppendSong(TrackItem track, TrackItem? after)
+    {
+        AddToPlaylistPopup.IsOpen = false;
+        bool empty = _player.Queue.Count == 0;
+        if (!_player.InsertInQueue(track, after)) { ShowToast("歌曲已在清单中或插入位置已变化"); return; }
+        if (empty)
+        {
+            _queueSourceName = ViewTitleText.Text;
+            SelectPausedSong(track);
+        }
+        QueueMutationCompleted();
+        ShowToast(after == null ? "已添加到待播清单末尾" : "已插入待播清单");
+    }
+
+    private void SelectPausedSong(TrackItem song)
+    {
+        _pendingResumeTrack = song;
+        _pendingResumeSeconds = 0;
+        OnTrackChanged(song);
+        OnPositionUpdated(TimeSpan.Zero, TimeSpan.FromMilliseconds(song.DurationMs));
+        _ = LoadArtworkAndAmbientAsync(song, CancellationToken.None);
+        _ = RestoreLastLyricsAsync(song);
+    }
+
+    private async void MenuRemove_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editSong is not { } track || !_menuFromQueue) return;
+        AddToPlaylistPopup.IsOpen = false;
+        await RemoveQueuedSongAsync(track);
+    }
+
+    private async void QueueRemove_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is Button { DataContext: TrackItem track })
+            await RemoveQueuedSongAsync(track);
+    }
+
+    private async Task RemoveQueuedSongAsync(TrackItem track)
+    {
+        bool resume = _player.IsPlaying;
+        bool current = ReferenceEquals(_player.CurrentTrack, track);
+        if (current)
+        {
+            _playTrackCts?.Cancel();
+            _reconnectCts?.Cancel();
+            _qualityChangeCts?.Cancel();
+            _pendingResumeTrack = null;
+            _pendingResumeSeconds = 0;
+        }
+        if (!_player.RemoveQueuedTrack(track)) return;
+        if (current && _player.CurrentTrack is { } next)
+        {
+            if (resume) await PlayTrackAsync(next);
+            else SelectPausedSong(next);
+        }
+        else if (_player.CurrentTrack == null)
+        {
+            ResetEmptyQueue();
+        }
+        SyncPlayingFlags(_allTracksInView);
+        QueueMutationCompleted();
+    }
+
+    private void QueueClear_Click(object sender, RoutedEventArgs e)
+    {
+        if (_player.Queue.Count == 0) return;
+        ClearQueuePrompt.PlacementTarget = (Button)sender;
+        ClearQueuePrompt.IsOpen = true;
+    }
+
+    private void CancelClearQueue_Click(object sender, RoutedEventArgs e) => ClearQueuePrompt.IsOpen = false;
+
+    private void ConfirmClearQueue_Click(object sender, RoutedEventArgs e)
+    {
+        ClearQueuePrompt.IsOpen = false;
+        if (_player.Queue.Count == 0) return;
+        _playTrackCts?.Cancel();
+        _reconnectCts?.Cancel();
+        _qualityChangeCts?.Cancel();
+        _pendingResumeTrack = null;
+        _pendingResumeSeconds = 0;
+        _player.ClearQueue();
+        ResetEmptyQueue();
+        SyncPlayingFlags(_allTracksInView);
+        QueueMutationCompleted();
+        ShowToast("待播清单已清空");
+    }
+
+    private int _queueResetGeneration;
+
+    private void ResetEmptyQueue()
+    {
+        ++_queueResetGeneration;
+        _queueSourceName = "";
+        _isRoamingMode = _isHeartbeatQueueActive = false;
+        _settings.LastTrack = null;
+        _settings.LastPositionSeconds = 0;
+        _lastUiTrack = null;
+        _lyricTimingTrackKey = null;
+        _usingEstimatedSweep = false;
+        LyricTimingSource.Text = "暂无歌词";
+        CancelLyricCue();
+        _wordClock.Stop();
+        _lyrics = [];
+        _lyricsBound = false;
+        MiniTitleText.Text = BigTitleText.Text = "未播放音乐";
+        MiniCoverImage.Source = BigCoverImage.Source = BigCoverPrevImage.Source = null;
+        MiniArtistPlaceholder.Visibility = Visibility.Visible;
+        MiniArtistsControl.ItemsSource = null;
+        SetImmersiveTrackCredits(new TrackItem());
+        _taskbarPreview.SetTrack(new TrackItem { Name = "未播放音乐" });
+        if (_isLyricsViewOpen) CloseLyricsView_Click(this, new RoutedEventArgs());
+        Title = "PureTune";
+        SaveStartupCache();
+        UpdateBigLikeVisual(null);
+        CurrentTimeText.Text = "00:00";
+    }
+
+    private void QueueMutationCompleted()
+    {
+        if (_isQueueOpen) RefreshQueueList(center: false);
+        SaveLastPlaybackState(saveToDisk: true);
+        SaveLastQueueIfChanged(_player.CurrentTrack?.Id ?? 0, force: true);
+    }
+}

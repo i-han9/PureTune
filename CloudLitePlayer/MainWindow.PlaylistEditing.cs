@@ -1,0 +1,328 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using CloudLitePlayer.Helpers;
+using CloudLitePlayer.Models;
+using CloudLitePlayer.Services;
+
+namespace CloudLitePlayer;
+
+public partial class MainWindow
+{
+    private TrackItem? _editSong;
+    private PlaylistItem? _editSource, _editTarget;
+    private bool _movingSong, _editingPlaylist;
+
+    private void TrackPlaylistMenu_RightClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Right || e.OriginalSource is not DependencyObject node ||
+            ItemsControl.ContainerFromElement(TracksListBox, node) is not ListBoxItem { DataContext: TrackItem track } row)
+            return;
+        e.Handled = true;
+        OpenSongActions(row, track, PlacementMode.MousePoint);
+    }
+
+    private void RowAddToPlaylistBtn_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is FrameworkElement { Tag: TrackItem track } button)
+            OpenSongActions(button, track, PlacementMode.Bottom);
+    }
+
+    private void CollectToPlaylist_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is not FrameworkElement anchor) return;
+        // Keep the original song selected even if playback advances while the menu is open.
+        var song = anchor == MiniCollectBtn || anchor == BigCollectBtn ? _player.CurrentTrack : anchor.Tag as TrackItem;
+        if (song == null || song.IsLocal) return;
+        if (song.Source != _activeSource)
+        {
+            ShowToast(song.Source == MusicSource.QQ ? "请先切换到 QQ 音乐" : "请先切换到网易云音乐");
+            return;
+        }
+        OpenSongActions(anchor, song, PlacementMode.Bottom, collectOnly: true);
+    }
+
+    private void OpenSongActions(FrameworkElement anchor, TrackItem track, PlacementMode placement,
+        bool fromQueue = false, bool collectOnly = false)
+    {
+        if (_editingPlaylist) { ShowToast("正在同步歌单，请稍候"); return; }
+        bool canEdit = !track.IsLocal && (track.Source == MusicSource.QQ ? _qq.HasCookie : _api.CurrentUser.IsLoggedIn);
+        if (collectOnly && !canEdit)
+        {
+            ShowToast("请先登录当前音源，再添加到歌单");
+            return;
+        }
+        _menuFromQueue = fromQueue;
+        _editSong = track;
+        QueuePicker.Visibility = Visibility.Collapsed;
+        QueueMenuActions.Visibility = collectOnly ? Visibility.Collapsed : Visibility.Visible;
+        SongMenuTrack.Visibility = Visibility.Visible;
+        QueueRemoveAction.Visibility = fromQueue ? Visibility.Visible : Visibility.Collapsed;
+        QueueAppendAction.Content = fromQueue ? "在此后插入" : "加入待播清单";
+        QueueNextAction.IsEnabled = _player.CurrentTrack is not { } cur || cur.Id != track.Id || cur.Source != track.Source;
+        QueueNextAction.Opacity = QueueNextAction.IsEnabled ? 1 : .5;
+        SongMenuBody.Visibility = canEdit ? Visibility.Visible : Visibility.Collapsed;
+        _editSource = collectOnly || fromQueue || !canEdit ? null : _createdPlaylists.FirstOrDefault(p => p.Source == track.Source &&
+            _activeViewKey == $"pl_{p.Id}" && PlaylistSongEditor.CanEdit(p));
+        _editTarget = null;
+        _movingSong = false;
+        SongMenuTrack.DataContext = track;
+        AddToPlaylistList.ItemsSource = PlaylistSongEditor.Destinations(_createdPlaylists, track, _editSource);
+        PlaylistActions.Visibility = _editSource == null ? Visibility.Collapsed : Visibility.Visible;
+        AddToPlaylistEmptyText.Text = collectOnly ? "暂无可用歌单，请先在侧边栏新建歌单" : "暂无其他可用的自建歌单";
+        ShowSongDestinations();
+        // Keep the frosted surface over the window, including right/bottom edge clicks.
+        PlaceSongMenu(anchor, placement);
+    }
+
+    private void PlaceSongMenu(FrameworkElement anchor, PlacementMode placement)
+    {
+        SongMenuHost.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var size = SongMenuHost.DesiredSize;
+        var margin = SongMenuHost.Margin;
+        bool byMouse = placement == PlacementMode.MousePoint;
+        var point = byMouse ? Mouse.GetPosition(RootGrid)
+            : anchor.TranslatePoint(new Point(anchor.ActualWidth / 2, anchor.ActualHeight), RootGrid);
+        double left = byMouse ? point.X - margin.Left + 4 : point.X - size.Width / 2;
+        double top = point.Y + 6 - margin.Top;
+        if (top + size.Height > RootGrid.ActualHeight)
+            top = point.Y - (byMouse ? 0 : anchor.ActualHeight) - size.Height + margin.Bottom - 6;
+
+        AddToPlaylistPopup.PlacementTarget = RootGrid;
+        AddToPlaylistPopup.Placement = PlacementMode.Relative;
+        AddToPlaylistPopup.HorizontalOffset = Math.Clamp(left, 0, Math.Max(0, RootGrid.ActualWidth - size.Width));
+        AddToPlaylistPopup.VerticalOffset = Math.Clamp(top, 0, Math.Max(0, RootGrid.ActualHeight - size.Height));
+        AddToPlaylistPopup.IsOpen = true;
+    }
+
+    private DrawingGroup? LyricsSongMenuBackdrop(bool glass)
+    {
+        // Reuse the already softened album artwork. A live copy of the lyrics
+        // layer would rasterize scrolling text and the cover into a second HWND.
+        var palette = SongMenuHost.Resources;
+        palette["ThemeTextPrimary"] = Brushes.White;
+        palette["GlassDetailText"] = FreezeBrush(Color.FromArgb(210, 255, 255, 255));
+        palette["ThemeHoverBrush"] = FreezeBrush(Color.FromArgb(35, 255, 255, 255));
+        palette["GlassLensEdge"] = FreezeBrush(Color.FromArgb(78, 255, 255, 255));
+        palette["GlassPopupTint"] = FreezeBrush(Color.FromArgb(glass ? (byte)104 : (byte)255, 14, 16, 22));
+        if (!glass) return null;
+
+        var bounds = new RectangleGeometry(new Rect(RootGrid.RenderSize));
+        var backdrop = new DrawingGroup();
+        backdrop.Children.Add(new GeometryDrawing(new SolidColorBrush(AmbientBaseBrush.Color), null, bounds));
+        if (LyricsMeshImage1.Source is { } image)
+            backdrop.Children.Add(new GeometryDrawing(new ImageBrush(image) { Stretch = Stretch.UniformToFill }, null, bounds));
+        return backdrop;
+    }
+
+    private void SongMenu_Opened(object sender, EventArgs e)
+    {
+        bool glass = NormalizedGlassIntensity != "Off";
+        bool live = !_isLyricsViewOpen && NormalizedGlassIntensity == "High";
+        PlaylistRemove.Foreground = FreezeBrush(!_isLyricsViewOpen && IsCurrentThemeLight
+            ? Color.FromRgb(197, 25, 54) : Color.FromRgb(255, 149, 149));
+        SongMenuAmbient.Drawing = _isLyricsViewOpen ? LyricsSongMenuBackdrop(glass)
+            : glass ? CreatePopupBackdrop() : null;
+        SongMenuBackdrop.Visual = live ? MainViewportLayer : null;
+        SongMenuFrost.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
+        UpdateSongMenuGlass();
+        MoveSongActionLens(PlaylistAdd, animate: false);
+        RevealSongMenu(SongMenuHost, SongMenuTravel, opening: true);
+    }
+
+    private void SongMenu_Closed(object sender, EventArgs e)
+    {
+        if (SongMenuHost.Resources.Contains("GlassPopupTint"))
+        {
+            foreach (string key in new[] { "ThemeTextPrimary", "GlassDetailText", "ThemeHoverBrush", "GlassLensEdge", "GlassPopupTint" })
+                SongMenuHost.Resources.Remove(key);
+            SyncImmersiveAutoHideTimer();
+        }
+        // Don't keep a live copy of the scrolling song list once the popup is gone.
+        SongMenuBackdrop.Visual = null;
+        SongMenuAmbient.Drawing = null;
+        SongMenuHost.BeginAnimation(OpacityProperty, null);
+        SongMenuHost.Opacity = 0;
+        SongMenuTravel.BeginAnimation(TranslateTransform.YProperty, null);
+        SongMenuBody.BeginAnimation(OpacityProperty, null);
+        SongMenuBody.Opacity = 1;
+        SongBodyTravel.BeginAnimation(TranslateTransform.YProperty, null);
+        SongMenuTrack.DataContext = null;
+        QueueCandidates.ItemsSource = null;
+        _insertAfter = null;
+    }
+
+    private void SongMenu_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        SongMenuClip.Rect = new Rect(e.NewSize);
+        // Switching to the confirmation page may flip the popup above the anchor.
+        if (AddToPlaylistPopup.IsOpen)
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, UpdateSongMenuGlass);
+    }
+
+    private void UpdateSongMenuGlass()
+    {
+        if (!AddToPlaylistPopup.IsOpen || !SongMenuHost.IsVisible ||
+            !IsVisible || RootGrid.ActualWidth < 1 || RootGrid.ActualHeight < 1) return;
+
+        // Translate through screen coordinates since Popup has a separate visual tree.
+        var origin = SongMenuHost.PointToScreen(new Point(0, -SongMenuTravel.Y));
+        var corner = SongMenuHost.PointToScreen(new Point(SongMenuHost.ActualWidth, SongMenuHost.ActualHeight - SongMenuTravel.Y));
+        SetAmbientRegion(SongMenuAmbient, new Rect(RootGrid.PointFromScreen(origin), RootGrid.PointFromScreen(corner)));
+        if (SongMenuBackdrop.Visual != null)
+        {
+            var content = new Rect(MainViewportLayer.PointFromScreen(origin), MainViewportLayer.PointFromScreen(corner));
+            content.Inflate(-SongMenuFrost.Margin.Left, -SongMenuFrost.Margin.Top);
+            SongMenuBackdrop.Viewbox = content;
+        }
+    }
+
+    private static void RevealSongMenu(FrameworkElement surface, TranslateTransform travel, bool opening)
+    {
+        surface.BeginAnimation(OpacityProperty, null);
+        travel.BeginAnimation(TranslateTransform.YProperty, null);
+        if (!SystemParameters.ClientAreaAnimation)
+        {
+            surface.Opacity = 1;
+            return;
+        }
+
+        var delay = TimeSpan.FromMilliseconds(opening ? 32 : 12);
+        surface.Opacity = 0;
+        surface.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1,
+            TimeSpan.FromMilliseconds(opening ? 175 : 128)) { BeginTime = delay, EasingFunction = SharedEaseInOutCubic });
+        travel.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(opening ? 7 : 3, 0,
+            TimeSpan.FromMilliseconds(opening ? 230 : 165)) { BeginTime = delay, EasingFunction = SharedEaseOutCubic });
+    }
+
+    private void MoveSongActionLens(Button selected, bool animate)
+    {
+        if (PlaylistActions.Visibility != Visibility.Visible || selected.ActualWidth < 1) return;
+        SongActionLens.Width = selected.ActualWidth;
+        double from = SongActionTravel.X;
+        double to = selected.TranslatePoint(new Point(), PlaylistAdd).X;
+        SongActionTravel.BeginAnimation(TranslateTransform.XProperty, null);
+        SongActionTravel.X = to;
+        if (animate && SystemParameters.ClientAreaAnimation && Math.Abs(from - to) > 0.1)
+            SongActionTravel.BeginAnimation(TranslateTransform.XProperty,
+                new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(205))
+                { EasingFunction = SharedEaseOutQuart, FillBehavior = FillBehavior.Stop });
+    }
+
+    private void ShowSongDestinations()
+    {
+        bool returning = PlaylistConfirmation.Visibility == Visibility.Visible;
+        PlaylistConfirmation.Visibility = Visibility.Collapsed;
+        PlaylistDestinations.Visibility = Visibility.Visible;
+        PlaylistDestinations.ScrollToHome();
+        AddToPlaylistEmptyText.Visibility = AddToPlaylistList.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PlaylistActionHeading.Text = _movingSong ? "移动到歌单" : "添加到歌单";
+        if (AddToPlaylistPopup.IsOpen)
+        {
+            MoveSongActionLens(_movingSong ? PlaylistMove : PlaylistAdd, animate: true);
+            if (returning) RevealSongMenu(SongMenuBody, SongBodyTravel, opening: false);
+        }
+    }
+
+    private void ChooseSongAction(object sender, RoutedEventArgs e)
+    {
+        _movingSong = sender == PlaylistMove;
+        _editTarget = null;
+        if (sender == PlaylistRemove) ShowSongConfirmation();
+        else ShowSongDestinations();
+    }
+
+    private void ShowSongConfirmation()
+    {
+        if (_editSource == null || _editSong == null) return;
+        PlaylistActionHeading.Text = _movingSong ? "移动歌曲" : "移除歌曲";
+        PlaylistDestinations.Visibility = AddToPlaylistEmptyText.Visibility = Visibility.Collapsed;
+        PlaylistConfirmation.Visibility = Visibility.Visible;
+        PlaylistConfirmationText.Text = _movingSong
+            ? $"确认将《{_editSong.Name}》从「{_editSource.Name}」移动到「{_editTarget?.Name}」？"
+            : $"确认从「{_editSource.Name}」移除《{_editSong.Name}》？这不会删除音频文件。";
+        PlaylistConfirmButton.Content = _movingSong ? "确认移动" : "确认移除";
+        if (_movingSong) PlaylistConfirmButton.SetResourceReference(BackgroundProperty, "ThemeAccentBrush");
+        else PlaylistConfirmButton.Background = FreezeBrush(Color.FromRgb(210, 35, 55));
+        MoveSongActionLens(_movingSong ? PlaylistMove : PlaylistRemove, animate: true);
+        RevealSongMenu(SongMenuBody, SongBodyTravel, opening: false);
+    }
+
+    private void CancelSongAction(object sender, RoutedEventArgs e) => ShowSongDestinations();
+
+    private async void AddToPlaylistTarget_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: PlaylistItem target } || _editSong == null) return;
+        _editTarget = target;
+        if (_movingSong) ShowSongConfirmation();
+        else await EditPlaylistSongAsync(_editSong, null, target);
+    }
+
+    private async void ConfirmSongAction(object sender, RoutedEventArgs e)
+    {
+        if (_editSong == null || _editSource == null || (_movingSong && _editTarget == null)) return;
+        await EditPlaylistSongAsync(_editSong, _editSource, _editTarget);
+    }
+
+    private async Task EditPlaylistSongAsync(TrackItem song, PlaylistItem? from, PlaylistItem? to)
+    {
+        AddToPlaylistPopup.IsOpen = false;
+        if (_editingPlaylist) return;
+        _editingPlaylist = true;
+        try
+        {
+            bool qq = song.Source == MusicSource.QQ;
+            bool StillOwned(PlaylistItem list) => _activeSource == song.Source &&
+                _createdPlaylists.Any(p => p.Id == list.Id && p.Source == song.Source &&
+                    p.ExternalKind == list.ExternalKind && p.ExternalId == list.ExternalId && p.IsMine);
+
+            Task<List<TrackItem>> Read(PlaylistItem p) => qq
+                ? _qq.GetPlaylistSongsAsync(p.ExternalId, p.ExternalKind, requireComplete: true, verifySongId: song.Id)
+                : _api.GetPlaylistTracksAsync(p.Id, requireComplete: true);
+
+            Task<bool> Write(PlaylistItem list, TrackItem track, bool add)
+            {
+                if (!StillOwned(list)) throw new InvalidOperationException();
+                return qq ? _qq.ChangePlaylistSongAsync(list, track, add)
+                    : _api.ChangePlaylistSongAsync(list.Id, track.Id, add);
+            }
+
+            var editor = new PlaylistSongEditor(Read, Write, ApplyPlaylistEdit);
+            ShowToast("正在同步歌单…");
+            ShowToast(await editor.EditAsync(song, from, to));
+        }
+        finally { _editingPlaylist = false; }
+    }
+
+    private void ApplyPlaylistEdit(PlaylistItem playlist, List<TrackItem> tracks)
+    {
+        var key = $"pl_{playlist.Id}";
+        _ = Task.Run(() => LocalCacheService.SavePlaylistTracks(key, tracks));
+        if (playlist.Source != _activeSource) return;
+        CachePlaylistInMemory(key, tracks);
+        var current = _createdPlaylists.FirstOrDefault(p => p.Id == playlist.Id) ?? playlist;
+        current.TrackCount = tracks.Count;
+        SyncQqPlaylistCoverFromTracks(current, tracks, key);
+        if (_activeViewKey == key)
+        {
+            // Retain search and scroll position. The running queue is independent.
+            _playlistOpenGen++;
+            var viewer = FindDescendant<ScrollViewer>(TracksListBox);
+            double offset = viewer?.VerticalOffset ?? 0;
+            if (viewer != null) CancelWheelScroll(viewer);
+            SyncLikedFlags(tracks);
+            SyncPlayingFlags(tracks);
+            _allTracksInView = tracks;
+            ApplyPlaylistFilter(PlaylistFilterBox.Text);
+            viewer?.ScrollToVerticalOffset(offset);
+            ViewSubtitleText.Text = $"共 {tracks.Count} 首歌曲";
+            AppendTotalDurationToSubtitle(tracks);
+        }
+        SaveStartupCache();
+    }
+}

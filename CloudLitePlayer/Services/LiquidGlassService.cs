@@ -5,33 +5,13 @@ using CloudLitePlayer.Models;
 
 namespace CloudLitePlayer.Services;
 
-/// <summary>
-/// 阶段 1 液态毛玻璃离屏快照渲染引擎（全 float 浮点管线 + 量化前三角分布抖动 + 零实时 BlurEffect）：
-/// 仅在切歌 / 切换主题 / 切换玻璃强度时于后台线程生成 480×270 三档预烘焙模糊快照，
-/// 全程在 float 浮点空间完成模糊、提饱和度、亮度钳位与双线性上采样，写回 8-bit Bgra32 前注入 ±0.75/255
-/// 三角分布抖动（Triangular Dithering）并四舍五入，彻底根除暗部“年轮状”色带断层，全部 Freeze() 后移交 UI 线程。
-/// </summary>
-public sealed class LiquidGlassSnapshots
-{
-    /// <summary>小控件档（等效 12–20px 模糊，底栏略提亮度，供底栏 / 搜索框使用）。</summary>
-    public required BitmapSource SmallControl { get; init; }
-
-    /// <summary>大面板档（等效 24–30px 模糊，供侧边栏 / 折叠窄栏 / 队列抽屉 / 设置弹窗使用）。</summary>
-    public required BitmapSource Panel { get; init; }
-
-    /// <summary>大表面档（等效 40–46px 模糊，供主窗口底层大面积环境光使用）。</summary>
-    public required BitmapSource Surface { get; init; }
-}
-
+/// <summary>Generate one shared ambient image for the shell and its glass surfaces.</summary>
 public static class LiquidGlassService
 {
     public const int SnapshotWidth = 480;
     public const int SnapshotHeight = 270;
 
-    /// <summary>
-    /// 后台线程安全调用：全浮点空间生成 3 档已 Freeze() 的 480×270 液态毛玻璃环境光快照。
-    /// </summary>
-    public static LiquidGlassSnapshots? GenerateSnapshots(
+    public static BitmapSource? GenerateSurface(
         BitmapSource? coverSource,
         AmbientPalette palette,
         bool isLightTheme,
@@ -57,30 +37,14 @@ public static class LiquidGlassService
             BuildAmbientBaseFromPaletteFloat(palette, baseFloat, w, h);
         }
 
-        // 三档全浮点 3-pass 盒模糊（无中间整数截断，梯度绝对平滑）：
-        var smallWork = (float[])baseFloat.Clone();
-        BoxBlur3PassFloat(smallWork, w, h, radius: 3);
-
-        var panelWork = (float[])smallWork.Clone();
-        BoxBlur3PassFloat(panelWork, w, h, radius: 5);
-
-        var surfaceWork = (float[])panelWork.Clone();
-        BoxBlur3PassFloat(surfaceWork, w, h, radius: 8);
-
-        float satSmall = isLightTheme ? (isStrong ? 1.65f : 1.48f) : (isStrong ? 1.38f : 1.24f);
-        float satPanel = isLightTheme ? (isStrong ? 1.62f : 1.46f) : (isStrong ? 1.32f : 1.18f);
-        float satSurface = isLightTheme ? (isStrong ? 1.56f : 1.40f) : (isStrong ? 1.36f : 1.22f);
-
-        var smallBmp = UpscaleGradeAndDither(smallWork, w, h, isLightTheme, satSmall, maxLumDark: 0.45f, brightnessBoost: isLightTheme ? 0.04f : 0.06f, isStrong, ditherSeed: 101u);
-        var panelBmp = UpscaleGradeAndDither(panelWork, w, h, isLightTheme, satPanel, maxLumDark: 0.42f, brightnessBoost: 0.0f, isStrong, ditherSeed: 202u);
-        var surfaceBmp = UpscaleGradeAndDither(surfaceWork, w, h, isLightTheme, satSurface, maxLumDark: 0.36f, brightnessBoost: isLightTheme ? 0.06f : -0.02f, isStrong, ditherSeed: 303u);
-
-        return new LiquidGlassSnapshots
-        {
-            SmallControl = smallBmp,
-            Panel = panelBmp,
-            Surface = surfaceBmp
-        };
+        // Keep the original shell blur and grading. Run the passes in place:
+        // individual controls now use the shell directly, so they need no copies.
+        BoxBlur3PassFloat(baseFloat, w, h, radius: 3);
+        BoxBlur3PassFloat(baseFloat, w, h, radius: 5);
+        BoxBlur3PassFloat(baseFloat, w, h, radius: 8);
+        float saturation = isLightTheme ? (isStrong ? 1.56f : 1.40f) : (isStrong ? 1.36f : 1.22f);
+        return UpscaleGradeAndDither(baseFloat, w, h, isLightTheme, saturation,
+            maxLumDark: 0.36f, brightnessBoost: isLightTheme ? 0.06f : -0.02f, isStrong, ditherSeed: 303u);
     }
 
     private static void BuildAmbientBaseFromCoverFloat(

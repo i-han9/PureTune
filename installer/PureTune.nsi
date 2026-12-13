@@ -1,0 +1,84 @@
+# PureTune 的 NSIS 外壳提供单文件归档、版本资源、临时目录和卸载器。
+# 先运行根目录 build.ps1 生成 build，然后可以直接 makensis /V2 PureTune.nsi。
+Unicode true                              ; 支持中文和 Unicode 文件名
+!include "FileFunc.nsh"                   ; 原样转发带引号的参数
+!include "LogicLib.nsh"                   ; 条件分支
+!include "WinVer.nsh"                     ; Windows 版本检测
+!include "x64.nsh"                        ; CPU 架构检测
+!include "build\version.nsh"              ; 读取主项目统一版本
+Name "PureTune"                           ; 窗口名称
+OutFile "..\dist\PureTune-${VERSION}-Setup-x64.exe" ; 唯一发布程序
+RequestExecutionLevel user                ; 默认 asInvoker，受限目录由独立助手提权
+ManifestLongPathAware true                ; 支持长路径
+ManifestDPIAware true                     ; 支持高 DPI
+ManifestDPIAwareness PerMonitorV2,PerMonitor ; 按显示器缩放
+ManifestSupportedOS Win10                 ; 正确报告 Windows 10 和 11
+Icon "..\CloudLitePlayer\Assets\app.ico"   ; 安装图标
+UninstallIcon "..\CloudLitePlayer\Assets\app.ico" ; 卸载图标
+VIProductVersion "${VERSION}.0"            ; PE 四段数字版本
+VIAddVersionKey "ProductName" "PureTune"  ; 产品
+VIAddVersionKey "CompanyName" "i-han9"    ; 发布者
+VIAddVersionKey "FileDescription" "PureTune 音乐播放器安装程序" ; 描述
+VIAddVersionKey "FileVersion" "${VERSION}.0" ; 资源管理器版本
+VIAddVersionKey "ProductVersion" "${VERSION}" ; 产品版本
+VIAddVersionKey "LegalCopyright" "Copyright © 2026 i-han9" ; 版权
+SetCompressor lzma                        ; 标准 LZMA，不加壳
+CRCCheck force                            ; 归档损坏即中止
+SilentInstall silent                      ; 显示内置原生向导，隐藏默认向导
+SilentUnInstall silent                    ; 卸载交互由原生助手负责
+AutoCloseWindow true                      ; 转发助手退出状态
+!ifdef SIGN                                ; 仅在指定证书时签署内部卸载器
+ !uninstfinalize 'sign.cmd "%1"' = 0       ; 签名失败则构建失败
+!endif                                    ; 完成可选签名
+# 向导由原生子进程显示，只有明确要求静默时才压制引导错误。
+Function BootstrapError                   ; 栈顶为中文错误提示
+  Pop $2                                  ; 提示文案
+  ClearErrors                             ; 清空上次查找状态
+  ${GetOptions} $0 "/S" $3                ; 检查静默标志
+  IfErrors +2                             ; 未指定则继续检查
+  Return                                  ; 静默模式由退出码反馈
+  ClearErrors                             ; 为第二种写法重置状态
+  ${GetOptions} $0 "/VERYSILENT" $3       ; 兼容部署脚本
+  IfErrors +2                             ; 未指定则显示对话框
+  Return                                  ; 明确指定静默
+  MessageBox MB_ICONSTOP "$2"             ; 默认交互反馈
+FunctionEnd                               ; 引导错误处理结束
+Section "PureTune"                        ; 安装入口
+  ${GetParameters} $0                     ; 保存用户原始参数
+  SetErrorLevel 1603                      ; 发生未处理错误时默认失败
+  ${IfNot} ${IsNativeAMD64}               ; 仅 x64
+  ${OrIfNot} ${AtLeastBuild} 17763        ; 至少 1809
+    Push "需要 Windows 10 1809 或更高版本的 x64 系统。" ; 不支持旧系统
+    Call BootstrapError                   ; 告知用户最低版本
+    Quit                                  ; 拒绝执行
+  ${EndIf}                                ; 系统检查结束
+  InitPluginsDir                          ; NSIS 每次独立的临时目录
+  SetOutPath "$PLUGINSDIR"                ; 不将辅助工具常驻在用户目录
+  ClearErrors                             ; 检查临时文件写入
+  File "build\SetupHost.exe"              ; 自绘六页向导和事务处理
+  File "build\Provision.exe"              ; 仅为新建受保护目录提权
+  File "build\LICENSE.txt"                ; 完整许可文本
+  WriteUninstaller "$PLUGINSDIR\uninstall.exe" ; 交给事务层原子安装
+  SetCompress off                         ; 主程序已经压缩，无需二次压缩
+  File "build\PureTune.exe"               ; 带标准和兼容引擎的自包含程序
+  SetCompress auto                        ; 恢复默认 LZMA 策略
+  IfErrors failed                         ; 临时磁盘满时退出
+  ExecWait '"$PLUGINSDIR\SetupHost.exe" --install $0' $1 ; 交互或静默安装
+  IfErrors failed                         ; 助手启动失败
+  SetErrorLevel $1                        ; 返回 0、2、1603 或 3010
+  Quit                                    ; NSIS 自动清理临时目录
+  failed:                                 ; 仅引导失败走此分支
+  Push "无法展开安装程序，请检查临时目录空间和写入权限。" ; 可操作提示
+  Call BootstrapError                     ; 告知用户检查空间和权限
+  SetErrorLevel 1603                      ; 安装失败
+SectionEnd                                ; 安装结束
+Section "Uninstall"                       ; 卸载器会自动复制到临时目录运行
+  ${GetParameters} $0                     ; 支持 /S 与 /KEEPDATA
+  SetErrorLevel 1603                      ; 默认失败
+  InitPluginsDir                          ; 使用临时目录
+  SetOutPath "$PLUGINSDIR"                ; 释放安装目录占用
+  File "build\SetupHost.exe"              ; 嵌入独立卸载逻辑
+  ExecWait '"$PLUGINSDIR\SetupHost.exe" --remove "$INSTDIR" $0' $1 ; 校验路径和注册信息
+  IfErrors +2                             ; 保留失败退出码
+  SetErrorLevel $1                        ; 转发卸载结果
+SectionEnd                                ; 卸载结束

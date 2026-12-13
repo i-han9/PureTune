@@ -1,5 +1,6 @@
 <Application x:Class="CloudLitePlayer.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:helpers="clr-namespace:CloudLitePlayer.Helpers"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Application.Resources>
         <ResourceDictionary>
@@ -235,47 +236,21 @@
                 </Setter>
             </Style>
 
-            <!-- Apple Music Pill Progress Bar (for Immersive Lyrics View) -->
-            <Style x:Key="ApplePillSliderStyle" TargetType="Slider">
-                <Setter Property="IsMoveToPointEnabled" Value="True"/>
+            <!-- Immersive volume uses the entire rail for both hit testing and fill. -->
+            <Style x:Key="ApplePillSliderStyle" TargetType="helpers:PlaybackVolumeSlider">
                 <Setter Property="Cursor" Value="Hand"/>
-                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
                 <Setter Property="Template">
                     <Setter.Value>
-                        <ControlTemplate TargetType="Slider">
-                            <Grid x:Name="Root" VerticalAlignment="Center" Height="18" Background="Transparent">
-                                <Border x:Name="TrackBg" Height="6" CornerRadius="3" Background="#30FFFFFF" VerticalAlignment="Center" ClipToBounds="True">
-                                    <Track x:Name="PART_Track" VerticalAlignment="Stretch">
-                                        <Track.DecreaseRepeatButton>
-                                            <RepeatButton Command="Slider.DecreaseLarge">
-                                                <RepeatButton.Template>
-                                                    <ControlTemplate TargetType="RepeatButton">
-                                                        <Border Background="#CCFFFFFF" CornerRadius="3,0,0,3"/>
-                                                    </ControlTemplate>
-                                                </RepeatButton.Template>
-                                            </RepeatButton>
-                                        </Track.DecreaseRepeatButton>
-                                        <Track.IncreaseRepeatButton>
-                                            <RepeatButton Command="Slider.IncreaseLarge">
-                                                <RepeatButton.Template>
-                                                    <ControlTemplate TargetType="RepeatButton">
-                                                        <Border Background="Transparent"/>
-                                                    </ControlTemplate>
-                                                </RepeatButton.Template>
-                                            </RepeatButton>
-                                        </Track.IncreaseRepeatButton>
-                                        <Track.Thumb>
-                                            <Thumb Width="2" Opacity="0"/>
-                                        </Track.Thumb>
-                                    </Track>
-                                </Border>
+                        <ControlTemplate TargetType="helpers:PlaybackVolumeSlider">
+                            <Grid Height="22" Background="Transparent" VerticalAlignment="Center">
+                                <Grid Height="6" Margin="3,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                    <Grid.RenderTransform>
+                                        <ScaleTransform x:Name="RailScale"/>
+                                    </Grid.RenderTransform>
+                                    <Border CornerRadius="3" Background="#30FFFFFF"/>
+                                    <helpers:TransportFill x:Name="VolumeFill" Fill="#CCFFFFFF"/>
+                                </Grid>
                             </Grid>
-                            <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="TrackBg" Property="Height" Value="8"/>
-                                    <Setter TargetName="TrackBg" Property="CornerRadius" Value="4"/>
-                                </Trigger>
-                            </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>

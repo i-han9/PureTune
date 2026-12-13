@@ -15,11 +15,7 @@ public partial class App : Application
     private const string SingleInstanceMutexName = @"Local\PureTune_SingleInstance_Mutex_v1";
     private static readonly IntPtr HWND_BROADCAST = new(0xFFFF);
 
-    private static readonly string AppDataDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "CloudLitePlayer");
-
-    private static readonly string CrashLogPath = Path.Combine(AppDataDir, "crash.log");
+    private static readonly string CrashLogPath = Path.Combine(AppPaths.DataDirectory, "crash.log");
 
     private Mutex? _singleInstanceMutex;
     private DateTime _lastNotifyUtc = DateTime.MinValue;
@@ -28,21 +24,25 @@ public partial class App : Application
     {
         InstallGlobalExceptionHandlers();
 
-        var exeName = Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? string.Empty);
-        bool isInstallerMode =
-            e.Args.Any(a => a.Equals("--install", StringComparison.OrdinalIgnoreCase)) ||
-            exeName.Contains("安装包", StringComparison.OrdinalIgnoreCase) ||
-            exeName.Contains("Setup", StringComparison.OrdinalIgnoreCase);
+        bool isBackgroundStartup = StartupRegistrationService.IsBackgroundLaunch(e.Args);
+        // A logon command must never enter the embedded installer, even when
+        // somebody has renamed this deployed executable to include "Setup".
+        bool isInstallerMode = !isBackgroundStartup &&
+            StartupRegistrationService.IsInstallerLaunch(AppPaths.ExecutablePath, e.Args);
 
         if (!isInstallerMode)
         {
             _singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out bool createdNew);
             if (!createdNew)
             {
-                // 已有实例运行（哪怕已隐藏到托盘）：直接广播唤醒旧窗口并静默退出当前重复进程
-                uint showMsg = RegisterWindowMessageW(ShowInstanceMessageName);
-                if (showMsg != 0)
-                    PostMessageW(HWND_BROADCAST, showMsg, IntPtr.Zero, IntPtr.Zero);
+                // A normal second launch restores the existing tray instance;
+                // duplicate logon launches must remain silent.
+                if (!isBackgroundStartup)
+                {
+                    uint showMsg = RegisterWindowMessageW(ShowInstanceMessageName);
+                    if (showMsg != 0)
+                        PostMessageW(HWND_BROADCAST, showMsg, IntPtr.Zero, IntPtr.Zero);
+                }
                 _singleInstanceMutex.Dispose();
                 _singleInstanceMutex = null;
                 Shutdown(0);
@@ -50,7 +50,7 @@ public partial class App : Application
             }
         }
 
-        DiagnosticLogger.Info("App", $"Startup | OS={Environment.OSVersion} | .NET={Environment.Version}");
+        DiagnosticLogger.Info("App", $"Startup | OS={Environment.OSVersion} | .NET={Environment.Version} | Host={new DirectoryInfo(AppContext.BaseDirectory).Name}");
 
         var settings = AppSettingsService.Load();
         int monitorHz = AppSettingsService.GetMonitorRefreshRate();
@@ -67,9 +67,21 @@ public partial class App : Application
 
         base.OnStartup(e);
 
-        Window startWindow = isInstallerMode ? new InstallerWindow() : new MainWindow();
-        MainWindow = startWindow;
-        startWindow.Show();
+        ShutdownMode = ShutdownMode.OnMainWindowClose;
+        if (isInstallerMode)
+        {
+            MainWindow = new InstallerWindow();
+            MainWindow.Show();
+        }
+        else
+        {
+            var playerWindow = new MainWindow();
+            MainWindow = playerWindow;
+            if (isBackgroundStartup)
+                playerWindow.StartInTray();
+            else
+                playerWindow.Show();
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -130,7 +142,7 @@ public partial class App : Application
     {
         try
         {
-            Directory.CreateDirectory(AppDataDir);
+            Directory.CreateDirectory(AppPaths.DataDirectory);
             if (File.Exists(CrashLogPath) && new FileInfo(CrashLogPath).Length > 512 * 1024)
                 File.Delete(CrashLogPath);
 

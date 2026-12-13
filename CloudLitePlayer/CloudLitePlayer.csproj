@@ -14,7 +14,7 @@
     <Authors>i-han9</Authors>
     <Company>i-han9</Company>
     <Copyright>Copyright © 2026 i-han9</Copyright>
-    <Version>1.1.0</Version>
+    <Version>1.2.1</Version>
     <Description>PureTune — Lightweight native Windows desktop music player built with .NET 10 WPF and BASS gapless audio engine.</Description>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -27,6 +27,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="QueueChecks" />
+    <EmbeddedResource Include="..\LICENSE" LogicalName="PureTune.LICENSE.txt" />
+    <EmbeddedResource Include="..\LICENSE.qrc" LogicalName="PureTune.Qrc.LICENSE.txt" />
     <Resource Include="Assets\app.ico" />
     <Resource Include="Assets\*.png" />
     <Resource Include="Shaders\LiquidGlassRefraction.ps" />

@@ -1,0 +1,8 @@
+/dist/
+/installer/build/
+/installer/host/*.syso
+/installer/host/*.exe
+/installer/sign.cmd
+/installer/tools.local.json
+**/bin/
+**/obj/

@@ -4,13 +4,14 @@ using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows.Media.Imaging;
 
 namespace CloudLitePlayer.Services;
 
 /// <summary>
 /// Dual-pool bounded LRU RAM cache (tiny thumbnails vs. large covers) + disk cache + in-flight deduplication.
-/// Keeps total image RAM under ~4 MB while making artwork loads fast and responsive.
+/// Keeps recently visible thumbnails available when reversing direction across several pages.
 /// </summary>
 public sealed class ImageCacheService : IDisposable
 {
@@ -20,25 +21,23 @@ public sealed class ImageCacheService : IDisposable
     // Separate pools so large covers never pile up in RAM
     private readonly Dictionary<string, LinkedListNode<(string Key, BitmapImage Image)>> _smallMap = new();
     private readonly LinkedList<(string Key, BitmapImage Image)> _smallLru = new();
-    private const int MaxSmallEntries = 20; // 64x64 (~16KB each => ~0.3MB total)
+    private const int MaxSmallEntries = 96; // ~1.5 MiB for 64px queue thumbnails, including prefetched pages.
 
     private readonly Dictionary<string, LinkedListNode<(string Key, BitmapImage Image)>> _largeMap = new();
     private readonly LinkedList<(string Key, BitmapImage Image)> _largeLru = new();
     private const int MaxLargeEntries = 4;
 
-    /// <summary>封面解码上限：400px 兼顾高分屏锐利清晰度与极低前台内存占用。</summary>
+    // Lists, prefetch, media controls and ambient colours use the small preview pipeline.
     private const int MaxDecodeSize = 400;
+    private const int LyricsCoverSize = 1200;
 
-    private readonly ConcurrentDictionary<string, Task<BitmapImage?>> _inFlight = new();
+    private readonly ConcurrentDictionary<string, Lazy<Task<BitmapImage?>>> _inFlight = new();
     private readonly SemaphoreSlim _decodeGate = new(3, 3);
     private readonly object _lock = new();
 
     public ImageCacheService()
     {
-        _diskCacheDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "CloudLitePlayer",
-            "covers");
+        _diskCacheDir = Path.Combine(AppPaths.DataDirectory, "covers");
         Directory.CreateDirectory(_diskCacheDir);
 
         var handler = new SocketsHttpHandler
@@ -110,10 +109,50 @@ public sealed class ImageCacheService : IDisposable
             return Task.FromResult<BitmapImage?>(ramHit);
 
         var sizedUrl = AppendResizeParam(url, decodeSize);
-        var cacheKey = $"{sizedUrl}#{decodeSize}";
+        return GetSizedImageAsync(sizedUrl, decodeSize, ct);
+    }
 
-        // Deduplicate concurrent requests for the same cover
-        var task = _inFlight.GetOrAdd(cacheKey, _ => FetchAndDecodeCoreAsync(sizedUrl, cacheKey, decodeSize));
+    public async Task<BitmapImage?> GetLyricsCoverAsync(string? url, CancellationToken ct = default)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            return null;
+
+        string sizedUrl = url!;
+        if (uri.Host.Equals("y.gtimg.cn", StringComparison.OrdinalIgnoreCase) ||
+            uri.Host.Equals("y.qq.com", StringComparison.OrdinalIgnoreCase))
+        {
+            const string albumPath = @"/T002(?:R\d+x\d+)?M000(?=[a-zA-Z0-9]+\.jpg$)";
+            if (Regex.IsMatch(uri.AbsolutePath, albumPath))
+            {
+                // Some older albums have an 800px rendition but no 1200px rendition.
+                foreach (var size in new[] { LyricsCoverSize, 800 })
+                {
+                    var path = Regex.Replace(uri.AbsolutePath, albumPath, $"/T002R{size}x{size}M000");
+                    var candidate = new UriBuilder(uri) { Path = path }.Uri.AbsoluteUri;
+                    var image = await GetSizedImageAsync(candidate, size, ct).ConfigureAwait(false);
+                    if (image != null && image.PixelWidth > MaxDecodeSize)
+                        return image;
+                }
+                return null;
+            }
+        }
+        else if (uri.Host.EndsWith(".music.126.net", StringComparison.OrdinalIgnoreCase))
+        {
+            var query = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
+                .Where(part => !part.StartsWith("param=", StringComparison.OrdinalIgnoreCase));
+            sizedUrl = new UriBuilder(uri) {
+                Query = string.Join("&", query.Append($"param={LyricsCoverSize}y{LyricsCoverSize}"))
+            }.Uri.AbsoluteUri;
+        }
+        return await GetSizedImageAsync(sizedUrl, LyricsCoverSize, ct).ConfigureAwait(false);
+    }
+
+    private Task<BitmapImage?> GetSizedImageAsync(string sizedUrl, int decodeSize, CancellationToken ct)
+    {
+        var cacheKey = $"{sizedUrl}#{decodeSize}";
+        var task = _inFlight.GetOrAdd(cacheKey, _ =>
+            new Lazy<Task<BitmapImage?>>(() => FetchAndDecodeCoreAsync(sizedUrl, cacheKey, decodeSize))).Value;
         return ct.CanBeCanceled ? task.WaitAsync(ct) : task;
     }
 
@@ -126,13 +165,13 @@ public sealed class ImageCacheService : IDisposable
 
             if (File.Exists(diskFile))
             {
-                try { bytes = await File.ReadAllBytesAsync(diskFile); }
+                try { bytes = await File.ReadAllBytesAsync(diskFile).ConfigureAwait(false); }
                 catch { bytes = null; }
             }
 
             if (bytes == null || bytes.Length == 0)
             {
-                bytes = await DownloadWithRetryAsync(sizedUrl);
+                bytes = await DownloadWithRetryAsync(sizedUrl).ConfigureAwait(false);
                 if (bytes == null || bytes.Length == 0)
                     return null;
                 _ = SaveToDiskAsync(diskFile, bytes);
@@ -148,6 +187,9 @@ public sealed class ImageCacheService : IDisposable
             {
                 _decodeGate.Release();
             }
+            // The visible lyrics cover owns its decoded bitmap. Keep only its encoded file after closing.
+            if (decodeSize > MaxDecodeSize)
+                return bmp;
             bool isSmall = decodeSize <= 100;
 
             lock (_lock)
@@ -239,7 +281,21 @@ public sealed class ImageCacheService : IDisposable
         bmp.BeginInit();
         bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
         bmp.CacheOption = BitmapCacheOption.OnLoad;
-        bmp.DecodePixelWidth = decodeSize;
+        if (decodeSize > MaxDecodeSize)
+        {
+            // Keep smaller originals at native resolution, including NetEase albums below the requested size.
+            using var metadata = new MemoryStream(bytes, writable: false);
+            var frame = BitmapDecoder.Create(metadata, BitmapCreateOptions.DelayCreation, BitmapCacheOption.OnDemand).Frames[0];
+            if (Math.Max(frame.PixelWidth, frame.PixelHeight) > decodeSize)
+            {
+                if (frame.PixelWidth >= frame.PixelHeight) bmp.DecodePixelWidth = decodeSize;
+                else bmp.DecodePixelHeight = decodeSize;
+            }
+        }
+        else
+        {
+            bmp.DecodePixelWidth = decodeSize;
+        }
         bmp.StreamSource = ms;
         bmp.EndInit();
         bmp.Freeze();

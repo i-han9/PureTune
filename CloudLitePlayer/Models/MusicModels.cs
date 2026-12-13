@@ -92,7 +92,8 @@ public static class AudioQualityExtensions
 public enum MusicSource
 {
     Netease,
-    QQ
+    QQ,
+    Local
 }
 
 public enum PlayMode
@@ -110,6 +111,7 @@ public class ArtistRef
     /// <summary>QQ 音乐侧用来定位歌手的 mid（网易云为空字符串）。</summary>
     public string ExternalId { get; set; } = string.Empty;
     public bool HasTrailingSeparator { get; set; }
+    public bool IsLocal { get; set; }
 }
 
 /// <summary>听歌统计页里"最常听"的一行。</summary>
@@ -136,6 +138,9 @@ public class TrackItem : INotifyPropertyChanged
     public long Id { get; set; }
     /// <summary>曲目来源；Id 与 ExternalId 都只在各自来源内唯一。</summary>
     public MusicSource Source { get; set; } = MusicSource.Netease;
+    /// <summary>本地歌曲的原文件绝对路径；导入只建立索引，不复制音频。</summary>
+    public string LocalFilePath { get; set; } = string.Empty;
+    public bool IsLocal => Source == MusicSource.Local;
     /// <summary>源站自己的标识（QQ 音乐是 songmid），网易云曲目留空。</summary>
     public string ExternalId { get; set; } = string.Empty;
     /// <summary>QQ 音乐音频文件标识（file.media_mid，常与 songmid 不同，取直链必须用它）；网易云曲目留空。</summary>
@@ -162,6 +167,7 @@ public class TrackItem : INotifyPropertyChanged
             {
                 Id = i == 0 ? PrimaryArtistId : 0,
                 Name = name,
+                IsLocal = IsLocal,
                 HasTrailingSeparator = i < parts.Length - 1
             }).ToList();
             return _artistList;
@@ -187,7 +193,7 @@ public class TrackItem : INotifyPropertyChanged
     }
     public string ThumbCoverUrl => string.IsNullOrWhiteSpace(CoverUrl)
         ? string.Empty
-        : (Source == MusicSource.QQ
+        : (IsLocal ? CoverUrl : Source == MusicSource.QQ
             ? CoverUrl.Replace("R300x300", "R150x150", StringComparison.OrdinalIgnoreCase)
             : CoverUrl.Contains("param=", StringComparison.OrdinalIgnoreCase)
                 ? CoverUrl
@@ -254,7 +260,7 @@ public class PlaylistItem : INotifyPropertyChanged
     /// <summary>音源内的原始 id（QQ 音乐是 dissid，专门用于取歌单歌曲）。</summary>
     public string ExternalId { get; set; } = string.Empty;
 
-    /// <summary>QQ 音乐的 dirId（201 表示"我喜欢"）。</summary>
+    /// <summary>QQ 音乐的 dirId（201 为收藏），或网易云的 specialType（0 为普通歌单）。</summary>
     public int ExternalKind { get; set; }
     private bool _isActive;
     public bool IsActive
@@ -332,12 +338,33 @@ public class UserProfile
     public bool IsLoggedIn => UserId > 0;
 }
 
+// UTF-16 ranges index the displayed line. QQ supplies absolute song times in milliseconds.
+public readonly record struct LyricWord(int Offset, int Length, int StartMs, int DurationMs);
+
 public class LyricLine : INotifyPropertyChanged
 {
     public TimeSpan Time { get; set; }
     public string Text { get; set; } = string.Empty;
+    public IReadOnlyList<LyricWord> Words { get; init; } = [];
     public string Translation { get; set; } = string.Empty;
     public bool HasTranslation => !string.IsNullOrWhiteSpace(Translation);
+
+    public string Romanization { get; set; } = string.Empty;
+    public bool HasRomanization => !string.IsNullOrWhiteSpace(Romanization);
+    public bool DisplayRomanization => _showRomanization && HasRomanization;
+
+    private bool _showRomanization;
+    public bool ShowRomanization
+    {
+        get => _showRomanization;
+        set
+        {
+            if (_showRomanization == value) return;
+            _showRomanization = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DisplayRomanization));
+        }
+    }
 
     private bool _showTranslation = true;
     public bool ShowTranslation
@@ -458,4 +485,3 @@ public class AmbientPalette
     public Color Accent { get; set; } = Color.FromRgb(96, 42, 74);
     public Color DeepBase { get; set; } = Color.FromRgb(14, 14, 20);
 }
-

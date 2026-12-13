@@ -1,0 +1,167 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
+using CloudLitePlayer.Models;
+
+namespace CloudLitePlayer;
+
+public partial class MainWindow
+{
+    private Border? _lensSeat;
+    private bool _lensUpdateQueued;
+
+    private void InitializeSidebarLens()
+    {
+        foreach (var list in new ItemsControl[] { UserPlaylistsList, FavPlaylistsList, FavAlbumsList, CompactPlaylistsList })
+            list.ItemContainerGenerator.StatusChanged += (_, _) => QueueSidebarLens();
+        SidebarContainer.IsVisibleChanged += (_, _) => QueueSidebarLens();
+        CollapsedRailContainer.IsVisibleChanged += (_, _) => QueueSidebarLens();
+        SidebarContent.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(SidebarLensScrolled));
+        CollapsedRailContainer.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(SidebarLensScrolled));
+    }
+
+    private void SetSidebarLensMaterial(bool off, bool strong)
+    {
+        SidebarLensFallback.Visibility = off ? Visibility.Visible : Visibility.Collapsed;
+        SidebarLensGlass.Visibility = off ? Visibility.Collapsed : Visibility.Visible;
+        SidebarLensGlass.Opacity = strong ? 1 : 0.76;
+        if (off && _lensSeat != null) DockSidebarLens(_lensSeat);
+    }
+
+    private void QueueSidebarLens()
+    {
+        if (_lensUpdateQueued) return;
+        _lensUpdateQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            _lensUpdateQueued = false;
+            MoveSidebarLens(FindSidebarSelection());
+        });
+    }
+
+    private Control? FindSidebarSelection()
+    {
+        bool rail = _isSidebarCollapsed;
+        if (_isLyricsViewOpen) return rail ? CompactRoamBtn : NavRoamBtn;
+        switch (_activeViewKey)
+        {
+            case "discover": return rail ? CompactDiscoverBtn : NavDiscoverBtn;
+            case "daily_recommend":
+            case "qq_daily_recommend": return rail ? CompactDailyBtn : NavDailyBtn;
+            case "local_music": return rail ? CompactLocalMusicBtn : NavLocalMusicBtn;
+            case "cloud_disk": return rail ? CompactCloudDiskBtn : NavCloudDiskBtn;
+            case "listening_stats": return rail ? null : NavStatsBtn;
+        }
+        if (_activeViewKey.StartsWith("pl_", StringComparison.Ordinal))
+        {
+            if (_likedPlaylist?.Id == _currentSourcePlaylistId) return rail ? CompactLikedBtn : NavLikedBtn;
+            var created = _createdPlaylists.FirstOrDefault(p => p.Id == _currentSourcePlaylistId);
+            if (rail)
+            {
+                if (created == null || CompactPlaylistsList.ItemContainerGenerator.ContainerFromItem(created) is not ContentPresenter host)
+                    return null;
+                host.ApplyTemplate();
+                return FindDescendant<Button>(host);
+            }
+            var list = created != null ? UserPlaylistsList : FavPlaylistsList;
+            var item = created ?? _favPlaylists.FirstOrDefault(p => p.Id == _currentSourcePlaylistId);
+            return item == null ? null : list.ItemContainerGenerator.ContainerFromItem(item) as ListBoxItem;
+        }
+        if (!rail && (_activeViewKey.StartsWith("album_", StringComparison.Ordinal) || _activeViewKey.StartsWith("qq_album_", StringComparison.Ordinal)))
+        {
+            var album = _collectedAlbums.FirstOrDefault(a => _activeViewKey ==
+                (a.Source == MusicSource.QQ || !string.IsNullOrEmpty(a.ExternalId) ? $"qq_album_{a.ExternalId}" : $"album_{a.Id}"));
+            return album == null ? null : FavAlbumsList.ItemContainerGenerator.ContainerFromItem(album) as ListBoxItem;
+        }
+        return null;
+    }
+
+    private void SidebarLensScrolled(object sender, ScrollChangedEventArgs e)
+    {
+        if (_lensSeat == null || !_lensSeat.IsVisible) return;
+        if (SidebarLens.Parent is Canvas) DockSidebarLens(_lensSeat);
+    }
+
+    private static bool FullyVisibleInScroll(FrameworkElement element)
+    {
+        for (var parent = VisualTreeHelper.GetParent(element); parent is FrameworkElement ancestor; parent = VisualTreeHelper.GetParent(parent))
+        {
+            if (!ancestor.ClipToBounds && ancestor is not ScrollViewer) continue;
+            var rect = element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));
+            if (rect.Top < -1 || rect.Bottom > ancestor.ActualHeight + 1) return false;
+        }
+        return true;
+    }
+
+    private void MoveSidebarLens(Control? target)
+    {
+        target?.ApplyTemplate();
+        var seat = target?.Template?.FindName("LensSeat", target) as Border;
+        if (seat == _lensSeat && seat != null) return;
+        _lensSeat = seat;
+        if (seat == null)
+        {
+            DetachSidebarLens();
+            SidebarLens.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var plane = _isSidebarCollapsed ? CompactLensFlight : SidebarLensFlight;
+        if (!SidebarLens.IsVisible || !seat.IsVisible || seat.ActualWidth < 1 || seat.ActualHeight < 1 ||
+            !plane.IsVisible || NormalizedGlassIntensity == "Off" || !SystemParameters.ClientAreaAnimation ||
+            !FullyVisibleInScroll(seat) || !FullyVisibleInScroll(SidebarLens))
+        {
+            DockSidebarLens(seat);
+            return;
+        }
+        // Sample the actual animated bounds before interrupting a flight. Rapid clicks continue from here.
+        var from = SidebarLens.TransformToVisual(plane).TransformBounds(new Rect(SidebarLens.RenderSize));
+        var to = seat.TranslatePoint(new Point(), plane);
+        double glint = SidebarLensGlint.X;
+        DetachSidebarLens();
+        plane.Children.Add(SidebarLens);
+        SidebarLens.Width = seat.ActualWidth;
+        SidebarLens.Height = seat.ActualHeight;
+        double travel = Math.Abs(to.Y - from.Y);
+        var duration = TimeSpan.FromMilliseconds(240 + Math.Min(110, travel * 0.35));
+        var ease = SharedEaseOutQuart;
+        DoubleAnimation Glide(double start, double end) => new(start, end, duration) { EasingFunction = ease };
+        var slide = Glide(from.Y, to.Y);
+        slide.Completed += (_, _) => { if (_lensSeat == seat && SidebarLens.Parent == plane) DockSidebarLens(seat); };
+        SidebarLensTravel.BeginAnimation(TranslateTransform.XProperty, Glide(from.X, to.X));
+        SidebarLensTravel.BeginAnimation(TranslateTransform.YProperty, slide);
+        SidebarLensScale.BeginAnimation(ScaleTransform.ScaleXProperty, Glide(from.Width / seat.ActualWidth, 1));
+        DoubleAnimationUsingKeyFrames Flex(double start, double peak, double end)
+        {
+            var animation = new DoubleAnimationUsingKeyFrames { Duration = duration };
+            animation.KeyFrames.Add(new LinearDoubleKeyFrame(start, KeyTime.FromPercent(0)));
+            animation.KeyFrames.Add(new EasingDoubleKeyFrame(peak, KeyTime.FromPercent(0.29)) { EasingFunction = SharedEaseOutCubic });
+            animation.KeyFrames.Add(new EasingDoubleKeyFrame(end, KeyTime.FromPercent(1)) { EasingFunction = ease });
+            return animation;
+        }
+        double initial = from.Height / seat.ActualHeight;
+        SidebarLensScale.BeginAnimation(ScaleTransform.ScaleYProperty, Flex(initial, Math.Max(1, initial) + Math.Min(0.065, travel / 1500), 1));
+        SidebarLensGlint.BeginAnimation(TranslateTransform.XProperty, Flex(glint, Math.Clamp((to.Y - from.Y) / 340, -0.24, 0.5), 0));
+    }
+
+    private void DetachSidebarLens()
+    {
+        SidebarLensTravel.BeginAnimation(TranslateTransform.XProperty, null);
+        SidebarLensTravel.BeginAnimation(TranslateTransform.YProperty, null);
+        SidebarLensScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        SidebarLensScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        SidebarLensGlint.BeginAnimation(TranslateTransform.XProperty, null);
+        if (SidebarLens.Parent is Border seat) seat.Child = null;
+        else if (SidebarLens.Parent is Canvas plane) plane.Children.Remove(SidebarLens);
+    }
+
+    private void DockSidebarLens(Border seat)
+    {
+        DetachSidebarLens();
+        SidebarLens.Width = SidebarLens.Height = double.NaN;
+        seat.Child = SidebarLens;
+        SidebarLens.Visibility = Visibility.Visible;
+    }
+}

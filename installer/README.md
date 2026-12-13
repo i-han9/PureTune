@@ -1,0 +1,105 @@
+# PureTune 1.2.1 · Windows x64 发行说明
+
+**直接分发**　只发 [PureTune-1.2.1-Setup-x64.exe](../dist/PureTune-1.2.1-Setup-x64.exe) 即可。校验用 [SHA256SUMS.txt](../dist/SHA256SUMS.txt)。不需要把源码、Data 或开发工具发给别人。
+
+## 构建
+
+在仓库根目录使用 Windows PowerShell 5.1 或 PowerShell 7。开发机需要 .NET SDK 10、Python 3、Zig 0.13、Go 1.27.5、rsrc 0.10.2 和 Unicode NSIS 3.13。将这些编译工具放入 PATH。本次编译使用 .NET SDK 10.0.405。首次构建开发机可联网恢复 Go 和 NuGet 依赖，安装器本身离线运行。安装端无需 Go、Python、.NET SDK、Java 或另外安装 VC++ 运行库。
+
+~~~powershell
+go install github.com/akavel/rsrc@v0.10.2
+.\build.ps1
+.\installer\verify.ps1
+~~~
+
+已有匹配版本的自包含主程序时也可以直接复用。若需设置体积上限，传入以 MiB 为单位的 MaxMB。需求中未指定数值，默认仅报告大小。
+
+~~~powershell
+.\build.ps1 -PlayerPath .\installer\build\release\PureTune.exe -MaxMB 80
+~~~
+
+只改 NSIS 外壳时，先用 build.ps1 生成完整暂存目录。单独重编外壳后校验文件必须重算。发布签名版一律使用完整构建。
+
+~~~powershell
+makensis.exe /V2 /INPUTCHARSET UTF8 .\installer\PureTune.nsi
+$file=Get-Item '.\dist\PureTune-1.2.1-Setup-x64.exe'
+$sha=(Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+Set-Content -LiteralPath '.\dist\SHA256SUMS.txt' -Value "$sha  $($file.Name)" -Encoding ASCII
+~~~
+
+本机可直接运行根目录 build.ps1。忽略提交的 installer/tools.local.json 只记录本机编译工具和编译缓存位置，不会被打入安装器。换机时使用 PATH 即可。版本源为 [CloudLitePlayer.csproj](../CloudLitePlayer/CloudLitePlayer.csproj)，本版已同步设置版本、更新页、启动器资源和清单。构建时检查播放器版本，生成 version.nsh。安装时 transaction.go 写入 version.json，包含产品名、版本、播放器摘要、数据路径、安装时间和所选任务。
+
+## 签名
+
+这份构建未签名。SHA-256 可核对文件是否一致，不能证明发行者身份。正式签名需要 Windows SDK 的 signtool.exe 和当前用户证书库中含私钥的代码签名证书。脚本对播放器、两个助手、NSIS 卸载器和最终安装包签名。可通过 -TimestampUrl 指定证书提供方的 RFC 3161 时间戳地址。域名和地址由签名方提供，仅构建时使用。签名之后才计算摘要。
+
+~~~powershell
+$cert=Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object HasPrivateKey | Sort-Object NotAfter -Descending | Select-Object -First 1
+if(!$cert){throw 'No code signing certificate'}
+.\build.ps1 -CertificateThumbprint $cert.Thumbprint
+Get-AuthenticodeSignature '.\dist\PureTune-1.2.1-Setup-x64.exe'
+~~~
+
+需要自签测试时，在隔离的测试虚拟机中运行以下命令。仅在由你管理的测试环境中信任导出的公钥。脚本会验证信任链，若本机未信任测试证书会停止。别把私钥发给用户，正式分发使用受信任的代码签名证书。
+
+~~~powershell
+$cert=New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=PureTune Internal Test' -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable -HashAlgorithm SHA256 -NotAfter (Get-Date).AddDays(30)
+Export-Certificate -Cert $cert -FilePath '.\installer\build\PureTune-Test.cer'
+~~~
+
+在隔离虚拟机中核对证书指纹，再通过当前用户证书管理器导入本次生成的测试公钥到受信任的根证书颁发机构和受信任的发布者，随后执行 **.\build.ps1 -CertificateThumbprint $cert.Thumbprint**。测试结束后按指纹移除测试信任或还原虚拟机快照。自签不会使其他电脑自动信任它。
+
+## 目录和部署
+
+默认从 HKCU 与 HKLM 的 64 位、32 位卸载记录寻找 InstallLocation，再读取旧版 InstallDir，最后寻找非系统盘上可写的固定 NTFS 分区及其 Program Files\PureTune，找不到时选系统 Program Files\PureTune。目录可以改，Data 随目录实时更新。选择 C 盘时选项页提示并在日志记录。默认以当前用户身份安装。需要创建受保护的 Program Files\PureTune 时，向导按需请求 UAC，仅授予发起用户修改该专用子目录的权限。静默部署应当事先准备可写路径。程序没有系统服务，也没有定时联网更新任务。
+
+~~~powershell
+$setup=(Resolve-Path '.\dist\PureTune-1.2.1-Setup-x64.exe').Path
+$dir='D:\音乐 工具\PureTune'
+$log='D:\音乐 工具\部署记录.log'
+& $setup /S /NOLAUNCH "/DIR=$dir" "/LOG=$log" | Out-Null
+$LASTEXITCODE
+& $setup /VERYSILENT /UPGRADE /NOLAUNCH "/DIR=$dir" | Out-Null
+& "$dir\PureTune.exe" --data-dir 'D:\试听数据\测试一'
+~~~
+
+上面是部署示例，盘符按实际环境选择。运行静默命令代表部署者已审阅并接受许可。不要用命令试删自己的现用安装。
+
+| 参数 | 行为 |
+|---|---|
+| /S、/VERYSILENT | 静默安装，适合和 /NOLAUNCH 一起使用 |
+| /DIR="路径" | 指定独立安装子目录 |
+| /DATA="路径" | 指定独立新数据目录。未传入时使用安装目录的 Data 或该安装之前明确指定的数据位置。自定义位置通过 data.path 保存 |
+| /UPGRADE | 覆盖安装，保留配置和数据。同版本执行修复 |
+| /CLEAN | 调用已登记的原卸载器再全新安装，默认清除该安装的数据。和 /UPGRADE 互斥，同版拒绝 |
+| /KEEPDATA | 卸载或 /CLEAN 时保留数据。换外部数据位置前先备份 |
+| /NOLAUNCH | 完成后不启动，交互时取消默认启动勾选 |
+| /NOMENU、/NODESKTOP、/AUTOSTART | 不建开始菜单、不建桌面快捷方式、开启登录后后台启动 |
+| /LOG="路径" | 增写指定日志。内置日志位于安装目录 Logs\install-时间戳.log |
+| /allow-downgrade、--allow-downgrade | 允许明确降级，默认拒绝 |
+| uninstall.exe /S | 静默卸载，默认删除本安装拥有的数据。附加 /KEEPDATA 保留。部署脚本应等待卸载登记和卸载器文件消失再重装 |
+
+返回值为 0 成功、2 取消、1603 失败、3010 需要重启。NSIS 卸载器会在临时目录继续执行，外层进程退出并不等于清理结束。修复时比较四段数字版本，依次读取卸载记录、version.json、PE，遇到矛盾采用较新版本以防降级。已在运行的同目录播放器需要用户同意才结束，静默安装会失败并写入日志。其他目录的 PureTune 不会被强杀。
+
+安装时把旧数据同卷改名为 Data.bak-时间戳，若存在 Config 也进行备份。新文件用同卷临时文件替换。普通升级保留备份，卸载重装以备份作临时迁移。安装目录中的 .PureTune-install 保存快照和提交状态，失败会恢复，断电后用相同位置重跑。自定义路径的半成品可能保留为 .interrupted-时间戳，便于人工核对。安装器只删除确认归属的数据，便携版的旧 Data、手动放入的文件及显式保留的备份会保留。未登记卸载器的便携版用覆盖升级。
+
+## 自绘资源及代码
+
+| 文件 | 作用 |
+|---|---|
+| [PureTune.nsi](PureTune.nsi) | Unicode 单 EXE、普通 LZMA、内嵌卸载器、图标、清单、版本资源和参数透传。已压缩的播放器按原字节存储 |
+| [host/gui.go](host/gui.go) | Win32 GDI 双缓冲自绘。760×480 逻辑像素、按钮 36、圆角 18、强调色 #EC294A、面板 #FFFAFB。字体使用系统 Microsoft YaHei UI。渐变、文字与形状均由代码绘制，不需要位图、外部字体或 CSS |
+| [app.ico](../CloudLitePlayer/Assets/app.ico)、[host.manifest](host.manifest) | 安装器、卸载器、助手及向导共用图标。PerMonitorV2 和 longPathAware。构建时生成受限目录助手的 requireAdministrator 清单 |
+| [host/main.go](host/main.go)、[host/start.go](host/start.go)、[host/transaction.go](host/transaction.go) | 四段版本、预检、进程识别、单实例、条件提权、备份、快捷方式、卸载和恢复 |
+| [launcher.c](../Launcher/launcher.c)、[AppPaths.cs](../CloudLitePlayer/Services/AppPaths.cs)、[App.xaml.cs](../CloudLitePlayer/App.xaml.cs) | GetModuleFileNameW 确定启动位置。命令行 --data-dir 优先，其次 data.path，再使用相对 Data。播放器已有 Local\PureTune_SingleInstance_Mutex_v1 锁。自包含引擎在数据目录 Runtime 下启动 |
+| [LICENSE](../LICENSE)、[LICENSE.qrc](../LICENSE.qrc) | 构建时和 Go、lxn/win、x/sys 的许可证合入滚动文本 |
+
+## 边界
+
+- 面向 Windows 10 1809 及以上、Windows 11 的原生 x64。暂不提供 ARM64、x86、全机多用户安装、自动更新或增量升级。旧版为 HKLM 整机安装时需先走旧卸载器。
+- 系统的长路径策略和第三方程序也会影响实际可用长度。NSIS 命令行有字符串长度上限，Windows 登录启动命令超过 260 字符会明确回滚。拖到 U 盘时应保留整个目录，且不要保留指向原盘的自定义 data.path。
+- 需要 NTFS 可写位置。磁盘预检包括播放器体积的 1.5 倍、助手余量、升级快照和复制数据的空间。运行解包、媒体缓存和未来下载还会占用额外空间。禁止以配置文件目录、文档目录、链接目录或系统根目录作为数据目录。
+- 临时目录仅供安装器解包。登录、播放记录、歌词偏移等保存在用户选择的数据目录。Windows 的卸载登记、快捷方式和可选开机启动项属于系统集成信息。
+- 可参阅 [NSIS 脚本指令](https://nsis.sourceforge.io/Docs/Chapter4.html) 和 [Windows 长路径要求](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)。网易云逐字格式参考 [YRC 字段说明](https://netease-cloud-music-api.th911.dpdns.org/docs/)，具体曲目以实际返回的时间戳为准。
+
+[验收矩阵与复测结果](TESTS.md)

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using CloudLitePlayer.Models;
 
@@ -8,56 +9,107 @@ public static partial class LrcParser
     [GeneratedRegex(@"\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\]")]
     private static partial Regex TimestampRegex();
 
-    public static List<LyricLine> Parse(string? lrc, string? tlyric = null)
+    [GeneratedRegex(@"(?m)^\[(\d+),\d+\]([^\r\n]*)")]
+    private static partial Regex QrcRow();
+
+    [GeneratedRegex(@"\((\d+),(\d+)\)")]
+    private static partial Regex QrcWordTime();
+
+    public static List<LyricLine> Parse(string? lrc, string? tlyric = null, string? romanization = null)
     {
-        var mainEntries = ParseSingle(lrc, isTranslation: false);
-        if (mainEntries.Count == 0)
-            return [];
-
-        var transEntries = ParseSingle(tlyric, isTranslation: true);
-        var result = new List<LyricLine>(mainEntries.Count);
-
-        // 两个列表均已按时间升序排列，用双指针 O(N + M) 零分配匹配译文（替代原 O(N*M) LINQ 扫描）
-        int transCursor = 0;
-        int transCount = transEntries.Count;
-
-        foreach (var (time, text) in mainEntries)
+        var result = ParseTimedLines(lrc);
+        if (result.Count == 0)
         {
-            string translation = string.Empty;
-            if (transCount > 0)
-            {
-                while (transCursor < transCount && (time - transEntries[transCursor].Time).TotalMilliseconds > 400)
-                    transCursor++;
-
-                int bestIdx = -1;
-                double bestDiff = 400.001;
-                for (int j = transCursor; j < transCount; j++)
-                {
-                    double diff = Math.Abs((transEntries[j].Time - time).TotalMilliseconds);
-                    if (diff < bestDiff)
-                    {
-                        bestDiff = diff;
-                        bestIdx = j;
-                    }
-                    else if ((transEntries[j].Time - time).TotalMilliseconds > 400)
-                    {
-                        break;
-                    }
-                }
-
-                if (bestIdx >= 0 && !string.IsNullOrWhiteSpace(transEntries[bestIdx].Text))
-                    translation = transEntries[bestIdx].Text;
-            }
-
-            result.Add(new LyricLine
-            {
-                Time = time,
-                Text = text,
-                Translation = translation
-            });
+            result = ParseSingle(lrc, isTranslation: false)
+                .Select(entry => new LyricLine { Time = entry.Time, Text = entry.Text }).ToList();
         }
+        if (result.Count == 0) return [];
 
+        var transEntries = ParseAuxiliary(tlyric);
+        var phonetics = ParseAuxiliary(romanization);
+        int transCursor = 0, phoneticCursor = 0;
+        foreach (var line in result)
+        {
+            line.Translation = MatchedLine(transEntries, line.Time, ref transCursor);
+            line.Romanization = MatchedLine(phonetics, line.Time, ref phoneticCursor);
+        }
         return result;
+    }
+
+    // QRC puts time after each token. YRC puts (start,duration,flags)
+    // before it. Both use absolute milliseconds and UTF-16 text offsets.
+    [GeneratedRegex(@"\((\d+),(\d+),-?\d+\)")]
+    private static partial Regex YrcWordTime();
+
+    private static List<LyricLine> ParseTimedLines(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || !raw.Contains(',')) return [];
+        int attribute = raw.IndexOf("LyricContent=\"", StringComparison.Ordinal);
+        if (attribute >= 0)
+        {
+            int start = attribute + "LyricContent=\"".Length;
+            int end = raw.IndexOf('"', start);
+            if (end >= start) raw = raw[start..end];
+        }
+        raw = raw.TrimStart('\uFEFF').Replace("&#10;", "\n").Replace("&#13;", "\r").Replace('\r', '\n');
+        var lines = new List<LyricLine>();
+        foreach (Match row in QrcRow().Matches(raw))
+        {
+            if (!int.TryParse(row.Groups[1].ValueSpan, out int ms)) continue;
+            string content = row.Groups[2].Value;
+            var text = new StringBuilder();
+            var words = new List<LyricWord>();
+            void Append(string part, Match? tag)
+            {
+                string token = System.Net.WebUtility.HtmlDecode(part);
+                if (text.Length == 0) token = token.TrimStart();
+                int offset = text.Length + token.Length - token.TrimStart().Length;
+                text.Append(token);
+                int length = token.Trim().Length;
+                if (tag != null && length > 0 && int.TryParse(tag.Groups[1].ValueSpan, out int start) &&
+                    int.TryParse(tag.Groups[2].ValueSpan, out int duration) && duration > 0)
+                    words.Add(new LyricWord(offset, length, start, duration));
+            }
+            bool prefix = YrcWordTime().IsMatch(content);
+            Match? last = null;
+            int cursor = 0;
+            foreach (Match time in (prefix ? YrcWordTime() : QrcWordTime()).Matches(content))
+            {
+                Append(content[cursor..time.Index], prefix ? last : time);
+                cursor = time.Index + time.Length;
+                last = time;
+            }
+            Append(content[cursor..], prefix ? last : null);
+            string value = text.ToString().TrimEnd();
+            if (string.IsNullOrWhiteSpace(value) || value is "/" or "//") continue;
+            lines.Add(new LyricLine { Time = TimeSpan.FromMilliseconds(ms), Text = value, Words = words });
+        }
+        lines.Sort((a, b) => a.Time.CompareTo(b.Time));
+        return lines;
+    }
+
+    private static string MatchedLine(List<(TimeSpan Time, string Text)> lines, TimeSpan time, ref int cursor)
+    {
+        while (cursor < lines.Count && (time - lines[cursor].Time).TotalMilliseconds > 400)
+            cursor++;
+
+        double closest = 401;
+        string match = "";
+        for (int j = cursor; j < lines.Count; j++)
+        {
+            double diff = Math.Abs((lines[j].Time - time).TotalMilliseconds);
+            if (diff > 400) break;
+            if (diff >= closest) continue;
+            closest = diff;
+            match = lines[j].Text;
+        }
+        return match;
+    }
+
+    private static List<(TimeSpan Time, string Text)> ParseAuxiliary(string? raw)
+    {
+        var timed = ParseTimedLines(raw);
+        return timed.Count > 0 ? timed.Select(line => (line.Time, line.Text)).ToList() : ParseSingle(raw, isTranslation: true);
     }
 
     private static List<(TimeSpan Time, string Text)> ParseSingle(string? raw, bool isTranslation)

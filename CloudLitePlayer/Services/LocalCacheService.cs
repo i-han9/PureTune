@@ -23,12 +23,8 @@ public class StartupCacheData
 /// </summary>
 public static class LocalCacheService
 {
-    private static readonly string BaseDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "CloudLitePlayer");
-
-    private static readonly string CachePath = Path.Combine(BaseDir, "startup_cache.json");
-    private static readonly string PlaylistsDir = Path.Combine(BaseDir, "playlists");
+    private static readonly string CachePath = Path.Combine(AppPaths.DataDirectory, "startup_cache.json");
+    private static readonly string PlaylistsDir = Path.Combine(AppPaths.DataDirectory, "playlists");
     private static readonly object IoLock = new();
 
     public static StartupCacheData? Load()
@@ -52,7 +48,7 @@ public static class LocalCacheService
     {
         try
         {
-            Directory.CreateDirectory(BaseDir);
+            Directory.CreateDirectory(AppPaths.DataDirectory);
             var json = JsonSerializer.Serialize(data);
             lock (IoLock)
                 File.WriteAllText(CachePath, json);

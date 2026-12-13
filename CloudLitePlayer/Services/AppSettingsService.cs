@@ -7,9 +7,11 @@ namespace CloudLitePlayer.Services;
 
 public class AppSettings
 {
-    public const string CurrentAppVersion = "1.1.0";
+    public const string CurrentAppVersion = "1.2.1";
 
     public string LastSeenVersion { get; set; } = string.Empty;
+    public bool StartInBackground { get; set; }
+    public MusicSource ActiveSource { get; set; } = MusicSource.Netease;
     // RosePaper (默认绯红浅白), Porcelain, WarmSand, Carbon, PureBlack, Dynamic
     public string ThemePreset { get; set; } = "RosePaper";
     // "CinematicCover"（流光氛围）或 "DominantBlur"（主色纯晕）
@@ -19,9 +21,16 @@ public class AppSettings
     public bool GlassQualityUserCustomized { get; set; } = false;
     public bool EnableAmbientMotion { get; set; } = true;
     public bool IsSidebarCollapsed { get; set; } = false;
+    public bool ExclusiveOutput { get; set; }
     public bool EnableCoverRhythm { get; set; } = true;
     public bool EnableLyricsVisualizer { get; set; } = true;
+    public bool EstimateLyricSweep { get; set; } = true;
     public bool EnableLyricBlur { get; set; } = true;
+    public int LyricBlurStrengthPercent { get; set; } = 100;
+    public int LyricsSizePercent { get; set; } = 100;
+    public int LyricOffsetStepMs { get; set; } = 100;
+    public int GlobalLyricOffsetSteps { get; set; }
+    public Dictionary<string, int> SongLyricOffsetSteps { get; set; } = [];
     public bool AutoHideImmersiveControls { get; set; } = true;
     public bool AutoHideOnLyricsPage { get; set; } = true;
     public bool AutoHideOnCoverFocusPage { get; set; } = true;
@@ -43,6 +52,7 @@ public class AppSettings
     public AudioQuality Quality { get; set; } = AudioQuality.ExHigh;
     public AudioQuality QQQuality { get; set; } = AudioQuality.ExHigh;
     public bool ShowLyricsTranslation { get; set; } = true;
+    public bool ShowLyricsRomanization { get; set; }
 
     // 桌面顶层歌词设置（特调版默认最小化自动开启；标准版默认关闭）
     public bool? DesktopLyricsOnMinimize { get; set; }
@@ -68,6 +78,7 @@ public class SavedTrackSnapshot
     public MusicSource Source { get; set; } = MusicSource.Netease;
     public string ExternalId { get; set; } = string.Empty;
     public string MediaMid { get; set; } = string.Empty;
+    public string LocalFilePath { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Artists { get; set; } = string.Empty;
     public long PrimaryArtistId { get; set; }
@@ -86,6 +97,7 @@ public class SavedTrackSnapshot
         Source = t.Source,
         ExternalId = t.ExternalId,
         MediaMid = t.MediaMid,
+        LocalFilePath = t.LocalFilePath,
         Name = t.Name,
         Artists = t.Artists,
         PrimaryArtistId = t.PrimaryArtistId,
@@ -105,6 +117,7 @@ public class SavedTrackSnapshot
         Source = Source,
         ExternalId = ExternalId,
         MediaMid = MediaMid,
+        LocalFilePath = LocalFilePath,
         Name = Name,
         Artists = Artists,
         PrimaryArtistId = PrimaryArtistId,
@@ -127,10 +140,7 @@ public class SavedQueueSnapshot
 
 public static class AppSettingsService
 {
-    private static readonly string SettingsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "CloudLitePlayer",
-        "settings.json");
+    private static readonly string SettingsPath = Path.Combine(AppPaths.DataDirectory, "settings.json");
 
     public static AppSettings Load()
     {
@@ -139,7 +149,23 @@ public static class AppSettingsService
             if (File.Exists(SettingsPath))
             {
                 var json = File.ReadAllText(SettingsPath);
-                return JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+                using var doc = JsonDocument.Parse(json);
+                var settings = doc.RootElement.Deserialize<AppSettings>() ?? new AppSettings();
+                settings.SongLyricOffsetSteps ??= [];
+                // Versions without a unit stored half-seconds. Preserve the
+                // audible delay and save tenths from now on.
+                if (!doc.RootElement.TryGetProperty(nameof(AppSettings.LyricOffsetStepMs), out _) ||
+                    settings.LyricOffsetStepMs == 500)
+                {
+                    settings.LyricOffsetStepMs = 100;
+                    static int Tenths(int old) => (int)Math.Clamp(5L * old, int.MinValue, int.MaxValue);
+                    settings.GlobalLyricOffsetSteps = Tenths(settings.GlobalLyricOffsetSteps);
+                    foreach (string key in settings.SongLyricOffsetSteps.Keys)
+                        settings.SongLyricOffsetSteps[key] = Tenths(settings.SongLyricOffsetSteps[key]);
+                }
+                if (!Enum.IsDefined(settings.ActiveSource))
+                    settings.ActiveSource = MusicSource.Netease;
+                return settings;
             }
         }
         catch { }
@@ -147,19 +173,33 @@ public static class AppSettingsService
     }
 
     private static readonly object _saveLock = new();
+    private static long _saveVersion;
+    private static long _writtenVersion;
+
+    private static void WriteSettings(string json, long version)
+    {
+        try
+        {
+            lock (_saveLock)
+            {
+                // 较早排队的播放进度快照不能覆盖刚保存的音源选择。
+                if (version <= _writtenVersion) return;
+                Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+                var tempPath = SettingsPath + ".tmp";
+                File.WriteAllText(tempPath, json);
+                File.Move(tempPath, SettingsPath, overwrite: true);
+                _writtenVersion = version;
+            }
+        }
+        catch { }
+    }
 
     public static void Save(AppSettings settings)
     {
         try
         {
-            string json = JsonSerializer.Serialize(settings);
-            lock (_saveLock)
-            {
-                var dir = Path.GetDirectoryName(SettingsPath);
-                if (!string.IsNullOrEmpty(dir))
-                    Directory.CreateDirectory(dir);
-                File.WriteAllText(SettingsPath, json);
-            }
+            long version = Interlocked.Increment(ref _saveVersion);
+            WriteSettings(JsonSerializer.Serialize(settings), version);
         }
         catch { }
     }
@@ -168,35 +208,21 @@ public static class AppSettingsService
     {
         try
         {
+            long version = Interlocked.Increment(ref _saveVersion);
             string json = JsonSerializer.Serialize(settings);
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    lock (_saveLock)
-                    {
-                        var dir = Path.GetDirectoryName(SettingsPath);
-                        if (!string.IsNullOrEmpty(dir))
-                            Directory.CreateDirectory(dir);
-                        File.WriteAllText(SettingsPath, json);
-                    }
-                }
-                catch { }
-            });
+            _ = Task.Run(() => WriteSettings(json, version));
         }
         catch { }
     }
 
-    private static readonly string LastQueuePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "CloudLitePlayer",
-        "last_queue.json");
+    private static readonly string LastQueuePath = Path.Combine(AppPaths.DataDirectory, "last_queue.json");
 
     public static void SaveLastQueue(string sourceName, IReadOnlyList<TrackItem> queue, long activeTrackId)
     {
         try
         {
-            if (queue == null || queue.Count == 0) return;
+            if (queue == null) return;
+            if (queue.Count == 0) { File.Delete(LastQueuePath); return; }
 
             // 超大歌单（如数千首红心）围绕当前播放位截取最多 500 首，读写仅需几毫秒且保留前后数百首连播
             const int maxSaved = 500;
