@@ -1,6 +1,6 @@
 # PureTune 1.2.1 · Windows x64 发行说明
 
-**直接分发**　只发 [PureTune-1.2.1-Setup-x64.exe](../dist/PureTune-1.2.1-Setup-x64.exe) 即可。校验用 [SHA256SUMS.txt](../dist/SHA256SUMS.txt)。不需要把源码、Data 或开发工具发给别人。
+**构建产物**　编译后，安装器和校验清单位于 `dist/` 目录。分发 `PureTune-1.2.1-Setup-x64.exe` 即可。可用 `SHA256SUMS.txt` 校验，请勿分享包含登录信息的 `Data` 文件夹。
 
 ## 构建
 

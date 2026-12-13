@@ -6,3 +6,13 @@
 /installer/tools.local.json
 **/bin/
 **/obj/
+
+# Local player state, update backups and signing material
+**/Data/
+**/Data.bak-*/
+**/Config/
+**/Logs/
+*.pfx
+*.p12
+*.key
+*.log
