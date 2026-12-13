@@ -3529,7 +3529,9 @@
                     <ScrollViewer x:Name="LyricsScrollViewer"
                                   VerticalScrollBarVisibility="Hidden"
                                   HorizontalScrollBarVisibility="Disabled"
-                                  PreviewMouseWheel="LyricsScrollViewer_PreviewMouseWheel">
+                                  PreviewMouseLeftButtonDown="LyricsDragStart" PreviewMouseMove="LyricsDragMove"
+                                      PreviewMouseLeftButtonUp="LyricsDragEnd" LostMouseCapture="LyricsDragLost"
+                                      PreviewMouseWheel="LyricsScrollViewer_PreviewMouseWheel">
                         <StackPanel x:Name="LyricsContentPanel">
                             <StackPanel.RenderTransform>
                                 <TranslateTransform x:Name="LyricsScrollTranslate" Y="0"/>

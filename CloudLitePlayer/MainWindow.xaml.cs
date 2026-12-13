@@ -169,7 +169,6 @@ public partial class MainWindow : Window
     private double _targetLyricOffset;
     private double _currentLyricOffset;
     private bool _isRenderHooked;
-    private DateTime _manualScrollUntil = DateTime.MinValue;
 
     private CancellationTokenSource? _toastCts;
     private CancellationTokenSource? _playTrackCts;
@@ -349,6 +348,7 @@ public partial class MainWindow : Window
         DpiChanged += (_, _) => RefreshCurrentMonitorHz(force: true);
         Deactivated += (_, _) => SetImmersiveCursorHidden(false);
 
+        _lyricReturnTimer.Tick += (_, _) => EndLyricBrowse(recenter: true);
         _idleHideTimer = new DispatcherTimer
         {
             Interval = TimeSpan.FromSeconds(3.5)
@@ -6337,6 +6337,7 @@ public partial class MainWindow : Window
             line.ShowTranslation = _settings.ShowLyricsTranslation;
             line.ShowRomaji = _settings.ShowLyricsRomaji;
         }
+        EndLyricBrowse(recenter: false);
         _lyrics = lines;
         _lyricsBound = false;
         _activeLyricIndex = -1;
@@ -6725,19 +6726,13 @@ public partial class MainWindow : Window
 
         // 全曲所有非当前行保持一致的 3 档离散模糊（0 / 1.8 / 4.2），配合每行独立 BitmapCache：
         // 往下手动滚动再多行也不会突然变实，且每次切句因 PropertyChanged 判重仍仅有 4 行重算模糊，零卡顿！
-        bool useBlur = _settings.EnableLyricBlur && !_settings.UltraLowMemoryMode;
         for (int i = 0; i < _lyrics.Count; i++)
         {
             int dist = newIndex < 0 ? 99 : Math.Abs(i - newIndex);
             _lyrics[i].IsActive = (i == newIndex);
             _lyrics[i].IsPast = (i < newIndex);
 
-            _lyrics[i].BlurRadius = !useBlur ? 0.0 : dist switch
-            {
-                0 => 0.0,
-                1 => 1.5,
-                _ => 3.2
-            };
+            _lyrics[i].BlurRadius = LyricDepth(dist);
 
             _lyrics[i].LineOpacity = dist switch
             {
@@ -6753,7 +6748,7 @@ public partial class MainWindow : Window
         {
             PrepareActiveLyricWordRuns(newIndex);
             UpdateActiveLyricWordProgress(pos);
-            if (DateTime.UtcNow >= _manualScrollUntil)
+            if (!_browsingLyrics)
                 ScrollLyricToCenter(newIndex);
         }
         else
@@ -7151,7 +7146,7 @@ public partial class MainWindow : Window
         }
 
         _lyricWheelTargetOffset = Math.Clamp(_lyricWheelTargetOffset - e.Delta * 0.9, 0.0, LyricsScrollViewer.ScrollableHeight);
-        _manualScrollUntil = DateTime.UtcNow.AddSeconds(3.5);
+        BeginLyricBrowse();
         StartSmoothScroll();
     }
 
@@ -7159,7 +7154,7 @@ public partial class MainWindow : Window
     {
         if (sender is FrameworkElement fe && fe.Tag is LyricLine line)
         {
-            _manualScrollUntil = DateTime.MinValue;
+            EndLyricBrowse(recenter: false);
             SeekCurrentTrack(LyricAudioTime(line));
         }
     }
@@ -7365,6 +7360,7 @@ public partial class MainWindow : Window
         if (!_isLyricsViewOpen) return;
         if (_isLyricsFullscreen)
             SetLyricsFullscreen(false);
+        EndLyricBrowse(recenter: false);
         _isLyricsViewOpen = false;
         if (!_isInLowPowerBackground)
             MainShellGrid.Visibility = Visibility.Visible;
@@ -8214,7 +8210,7 @@ public partial class MainWindow : Window
                 var resumeTrack = _pendingResumeTrack;
                 _pendingResumeTrack = null;
                 _pendingResumeSeconds = 0;
-                _manualScrollUntil = DateTime.MinValue;
+                EndLyricBrowse(recenter: false);
                 _ = PlayTrackAsync(resumeTrack, targetSec);
             }
             return;
@@ -8228,7 +8224,7 @@ public partial class MainWindow : Window
             BigCurrentTimeText.Text = formatted;
             if (seekNow)
             {
-                _manualScrollUntil = DateTime.MinValue;
+                EndLyricBrowse(recenter: false);
                 SeekCurrentTrack(target);
                 _smtc?.UpdateTimeline(target, _player.Duration);
             }
@@ -10810,10 +10806,7 @@ public partial class MainWindow : Window
         else if (_isLyricsViewOpen)
             ResumeAmbientMotion();
 
-        if (!_settings.EnableLyricBlur)
-        {
-            foreach (var l in _lyrics) l.BlurRadius = 0;
-        }
+        RefreshLyricDepth();
         if (!_settings.EnableCoverRhythm)
         {
             if (BigCoverBeatScale != null) { BigCoverBeatScale.ScaleX = 1.0; BigCoverBeatScale.ScaleY = 1.0; }
@@ -12525,7 +12518,7 @@ public partial class MainWindow : Window
         if (ReferenceEquals(targetSv, LyricsScrollViewer))
         {
             StopSmoothScroll();
-            _manualScrollUntil = DateTime.UtcNow.AddSeconds(3.5);
+            BeginLyricBrowse();
         }
 
         double current = targetSv.VerticalOffset;
