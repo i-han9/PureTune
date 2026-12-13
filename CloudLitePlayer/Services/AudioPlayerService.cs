@@ -705,7 +705,7 @@ public class AudioPlayerService : IDisposable
             if (PauseFadeMs <= 0)
                 _engine.Pause();
             else
-                _ = FadeOutAndPauseAsync(PauseFadeMs);
+                _ = FadeOutAndPauseAsync(ExclusiveActive ? Math.Min(90, PauseFadeMs) : PauseFadeMs);
         }
         else
         {
@@ -878,6 +878,15 @@ public class AudioPlayerService : IDisposable
     }
 
     public bool TryGetSpectrum(float[] fft128) => IsPlaying && _engine.TryGetSpectrum(fft128);
+
+    internal bool ExclusiveRequested => _engine.ExclusiveRequested;
+    internal bool ExclusiveActive => _engine.ExclusiveActive;
+    internal void RequestExclusive(bool enabled) => _engine.RequestExclusive(enabled);
+    internal event Action<string> OutputChanged
+    {
+        add => _engine.OutputChanged += value;
+        remove => _engine.OutputChanged -= value;
+    }
 
     public void SetPreferredOutputDevice(string? deviceName) => _engine.SetPreferredOutputDevice(deviceName);
     public List<AudioOutputDevice> GetOutputDevices() => _engine.GetOutputDevices();

@@ -262,6 +262,9 @@ public partial class MainWindow : Window
 
         ApplyAntiBandingDither();
         _player.SetPreferredOutputDevice(_settings.PreferredAudioDeviceName);
+        _player.OutputChanged += OutputChanged;
+        if (_settings.ExclusiveOutput) _player.RequestExclusive(true);
+        SyncExclusiveButtons();
         UpdateDiscoverGreeting(null);
         UpdateSourceVisuals();
         UpdateLyricsTranslationVisual();

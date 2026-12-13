@@ -3047,6 +3047,9 @@
                                 </StackPanel>
                             </Border>
 
+                            <Button x:Name="MiniExclusive" Padding="6,4" Height="28" FontSize="10"
+                                    Style="{StaticResource IconButtonStyle}" Foreground="{DynamicResource ThemeTextPrimary}"
+                                    Click="ExclusiveOutput_Click"/>
                             <Button x:Name="MiniLikeBtn" Width="32" Height="30" Margin="2,0"
                                     ToolTip="喜欢 / 取消喜欢当前歌曲" Style="{StaticResource IconButtonStyle}" Click="BigLikeBtn_Click">
                                 <Viewbox Width="14.5" Height="14.5">
@@ -3612,10 +3615,15 @@
                             </Grid>
                             <Grid Grid.Row="1" Margin="0,2,0,0">
                                 <TextBlock x:Name="BigCurrentTimeText" Text="0:00" FontSize="11" Foreground="#88FFFFFF" VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                 <Button x:Name="BigQualityBadge" Content="极高音质" FontSize="10" FontWeight="SemiBold"
                                         HorizontalAlignment="Center" Padding="8,2" Background="#1FFFFFFF" Foreground="#D8FFFFFF"
                                         Style="{StaticResource IconButtonStyle}" ToolTip="点击切换播放音质"
                                         Click="QualityBtn_Click"/>
+                                        <Button x:Name="BigExclusive" FontSize="10" Padding="8,2" Margin="5,0,0,0"
+                                                Style="{StaticResource IconButtonStyle}" Background="#1FFFFFFF" Foreground="#D8FFFFFF"
+                                                Click="ExclusiveOutput_Click"/>
+                                    </StackPanel>
                                 <TextBlock x:Name="BigTotalTimeText" Text="0:00" FontSize="11" Foreground="#88FFFFFF"
                                            HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
@@ -5335,13 +5343,17 @@
                     </Grid.RowDefinitions>
 
                     <Grid Grid.Row="0" Margin="18,16,14,12">
-                        <StackPanel Margin="0,0,86,0">
+                        <StackPanel Margin="0,0,154,0">
                             <TextBlock Text="待播清单" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource ThemeTextPrimary}"/>
                             <TextBlock x:Name="QueueSourceText" Text="" FontSize="12" FontWeight="SemiBold"
                                        Foreground="#FFFA2D48" TextTrimming="CharacterEllipsis" Margin="0,3,0,0" Visibility="Collapsed"/>
                             <TextBlock x:Name="QueueCountText" Text="共 0 首歌曲" FontSize="11.5"
                                        Foreground="{DynamicResource ThemeTextSecondary}" Margin="0,2,0,0"/>
                         </StackPanel>
+                            <Button x:Name="QueueExclusive" Padding="6,4" Height="28" FontSize="10"
+                                    HorizontalAlignment="Right" Margin="0,0,86,0"
+                                    Style="{StaticResource IconButtonStyle}" Foreground="{DynamicResource ThemeTextPrimary}"
+                                    Click="ExclusiveOutput_Click"/>
                             <Button x:Name="QueueClearButton" Content="清空" HorizontalAlignment="Right"
                                     Margin="0,0,34,0" Padding="8,5" ToolTip="清空待播清单"
                                     Foreground="{DynamicResource ThemeTextPrimary}" Style="{StaticResource IconButtonStyle}" Click="QueueClear_Click"/>

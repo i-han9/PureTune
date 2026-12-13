@@ -25,6 +25,89 @@ public sealed class BassGaplessEngine : IDisposable
 
     private bool _initialized;
     private int _flacPlugin;
+    private readonly BassOutput _output = new();
+    private readonly object _outputGate = new();
+    private int _sharedMixer;
+    private volatile bool _exclusiveRequested;
+    private int _routeRevision;
+    internal bool ExclusiveActive => _output.IsExclusive;
+    internal bool ExclusiveRequested => _exclusiveRequested;
+    internal event Action<string>? OutputChanged;
+
+    internal void RequestExclusive(bool enabled)
+    {
+        _exclusiveRequested = enabled;
+        ScheduleOutputChange();
+    }
+
+    private void ScheduleOutputChange()
+    {
+        int revision = Interlocked.Increment(ref _routeRevision);
+        _ = Task.Run(() =>
+        {
+            string error = string.Empty;
+            lock (_outputGate)
+            {
+                if (_disposed || revision != Volatile.Read(ref _routeRevision)) return;
+                bool enable = _isPlaying && _exclusiveRequested;
+                if (enable != _output.IsExclusive)
+                {
+                    try
+                    {
+                        if (!enable)
+                            error = RestoreSharedOutput();
+                        else
+                        {
+                            // The driver ID is stable across localized names and duplicate device labels.
+                            string? endpointId = !string.IsNullOrEmpty(_preferredDeviceName) &&
+                                Bass.GetDeviceInfo(_activeDeviceIndex, out var info) ? info.Driver : null;
+                            int device = BassOutput.FindAvailableDevice(endpointId, out error);
+                            if (device >= 0 && revision == Volatile.Read(ref _routeRevision))
+                            {
+                                // Detach without freeing the decoding mixer or its current/next tracks.
+                                if (!BassMix.MixerRemoveChannel(_mixer))
+                                    error = "无法切换音频输出";
+                                else
+                                {
+                                    _sharedAttached = false;
+                                    Bass.ChannelSetPosition(_sharedMixer, 0, PositionFlags.Bytes);
+                                    if (!_output.Start(device, _mixer))
+                                    {
+                                        error = RestoreSharedOutput();
+                                        if (error.Length == 0) error = "独占初始化失败，已恢复共享播放";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        DiagnosticLogger.Warn("WASAPI", ex.Message);
+                        error = "无法启用 WASAPI 独占，请检查音频组件";
+                        if (enable && !_sharedAttached) RestoreSharedOutput();
+                    }
+                    if (error.Length > 0 && revision == Volatile.Read(ref _routeRevision))
+                        _exclusiveRequested = _output.IsExclusive;
+                }
+            }
+            if (!_disposed && revision == Volatile.Read(ref _routeRevision)) OutputChanged?.Invoke(error);
+        });
+    }
+
+    private bool _sharedAttached;
+    private string RestoreSharedOutput()
+    {
+        if (!_output.Close()) return "无法释放独占设备，请重试";
+        // 独占会使 BASS 共享输出停止，重新挂接混音器前要先重启对应设备。
+        Bass.CurrentDevice = _activeDeviceIndex;
+        Bass.Start();
+        Bass.ChannelSetAttribute(_mixer, ChannelAttribute.MixerLatency, 0);
+        _sharedAttached = BassMix.MixerAddChannel(_sharedMixer, _mixer, BassFlags.MixerChanNoRampin);
+        if (!_sharedAttached || !Bass.ChannelPlay(_sharedMixer, false))
+            return "共享输出恢复失败，请重新选择设备";
+        return string.Empty;
+    }
+
     private int _mixer;
     private int _activeDeviceIndex = -1;
     private string _preferredDeviceName = string.Empty;
@@ -48,7 +131,7 @@ public sealed class BassGaplessEngine : IDisposable
     private volatile bool _isPlaying;
     private volatile bool _isMuted;
     private volatile float _volume = 0.75f;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public event Action<TrackItem>? GaplessAdvanced;
     public event Action<TrackItem, int>? TrackFinished;
@@ -70,6 +153,10 @@ public sealed class BassGaplessEngine : IDisposable
     {
         // 保持强引用，防止原生 C 回调期间被 GC 回收
         _mixtimeEndProc = OnMixtimeTrackEnd;
+        _output.DeviceChanged += generation =>
+        {
+            if (_output.IsExclusive && generation == _output.Generation) RequestExclusive(false);
+        };
     }
 
     public double Volume
@@ -223,7 +310,7 @@ public sealed class BassGaplessEngine : IDisposable
             DiagnosticLogger.Info("BASS", $"Loaded bassflac.dll (handle={_flacPlugin})");
 
             // 创建全局唯一、常开的 48kHz Stereo Float32 混音输出流（MixerNonStop 确保切歌/暂停绝不关声卡）
-            _mixer = BassMix.CreateMixerStream(OutputSampleRate, OutputChannels, BassFlags.Float | BassFlags.MixerNonStop);
+            _mixer = BassMix.CreateMixerStream(OutputSampleRate, OutputChannels, BassFlags.Float | BassFlags.MixerNonStop | BassFlags.Decode);
             if (_mixer == 0)
             {
                 DiagnosticLogger.Error("BASS", $"CreateMixerStream failed: {Bass.LastError}");
@@ -231,7 +318,8 @@ public sealed class BassGaplessEngine : IDisposable
             }
 
             ApplyMixerVolume();
-            if (!Bass.ChannelPlay(_mixer, false))
+            _sharedMixer = BassMix.CreateMixerStream(OutputSampleRate, OutputChannels, BassFlags.Float | BassFlags.MixerNonStop);
+            if (_sharedMixer == 0 || RestoreSharedOutput().Length != 0)
             {
                 DiagnosticLogger.Error("BASS", $"Mixer ChannelPlay failed: {Bass.LastError}");
                 return false;
@@ -286,9 +374,10 @@ public sealed class BassGaplessEngine : IDisposable
 
     public bool SwitchOutputDevice(int deviceIndex, string? deviceName)
     {
+        lock (_outputGate)
         lock (_lock)
         {
-            if (_disposed) return false;
+            if (_disposed || _output.IsExclusive) return false;
             _preferredDeviceName = deviceIndex < 0 ? string.Empty : (deviceName?.Trim() ?? string.Empty);
             if (!_initialized || _mixer == 0)
                 return true;
@@ -317,7 +406,7 @@ public sealed class BassGaplessEngine : IDisposable
                 }
 
                 Bass.CurrentDevice = concreteIndex;
-                if (!Bass.ChannelSetDevice(_mixer, concreteIndex))
+                if (!Bass.ChannelSetDevice(_sharedMixer, concreteIndex))
                 {
                     DiagnosticLogger.Error("BASS", $"SwitchOutputDevice ChannelSetDevice({concreteIndex}) failed: {Bass.LastError}");
                     return false;
@@ -325,8 +414,8 @@ public sealed class BassGaplessEngine : IDisposable
 
                 _activeDeviceIndex = concreteIndex;
                 ApplyMixerVolume();
-                if (_isPlaying && Bass.ChannelIsActive(_mixer) != PlaybackState.Playing)
-                    Bass.ChannelPlay(_mixer, false);
+                if (_isPlaying && Bass.ChannelIsActive(_sharedMixer) != PlaybackState.Playing)
+                    Bass.ChannelPlay(_sharedMixer, false);
 
                 DiagnosticLogger.Info("BASS", $"Switched audio output device -> #{concreteIndex} ({_preferredDeviceName})");
                 return true;
@@ -371,7 +460,7 @@ public sealed class BassGaplessEngine : IDisposable
     {
         int m = _mixer;
         if (m != 0)
-            Bass.ChannelSetAttribute(m, ChannelAttribute.Volume, _isMuted ? 0f : _volume);
+            Bass.ChannelSetAttribute(m, (ChannelAttribute)0x15002 /* BASS_ATTRIB_MIXER_VOL */, _isMuted ? 0f : _volume);
     }
 
     private static int CreateDecodeStream(TrackItem track, string url, bool isLocalFile, out double durationSec, out Errors lastErr)
@@ -641,6 +730,7 @@ public sealed class BassGaplessEngine : IDisposable
         ++_transition;
         _currentIsLocalFile = isLocalFile;
         _isPlaying = startPlaying;
+        if (_exclusiveRequested || ExclusiveActive) ScheduleOutputChange();
 
         var flags = BassFlags.MixerChanNoRampin | BassFlags.AutoFree;
         if (!startPlaying)
@@ -649,7 +739,7 @@ public sealed class BassGaplessEngine : IDisposable
         BassMix.MixerAddChannel(_mixer, handle, flags);
         BassMix.ChannelSetSync(handle, SyncFlags.End | SyncFlags.Mixtime, 0, _mixtimeEndProc, IntPtr.Zero);
         // 清空混音器旧残留缓冲，切歌/定位瞬时生效，同时声卡保持常开
-        Bass.ChannelSetPosition(_mixer, 0, PositionFlags.Bytes);
+        Bass.ChannelSetPosition(_sharedMixer, 0, PositionFlags.Bytes);
         ApplyMixerVolume();
     }
 
@@ -752,6 +842,7 @@ public sealed class BassGaplessEngine : IDisposable
         // 所有 UI 事件投递到线程池，绝不阻塞原生音频混音线程
         ThreadPool.QueueUserWorkItem(_ =>
         {
+            if (!_isPlaying && (_exclusiveRequested || ExclusiveActive)) ScheduleOutputChange();
             if (droppedTrack != null)
             {
                 DiagnosticLogger.Warn("BASS", $"Premature network drop at {droppedPosSec:F1}s: {droppedTrack.Name}");
@@ -789,6 +880,7 @@ public sealed class BassGaplessEngine : IDisposable
         {
             _playWhenReady = false;
             _isPlaying = false;
+            if (_exclusiveRequested || ExclusiveActive) ScheduleOutputChange();
             if (_currentHandle != 0)
                 BassMix.ChannelFlags(_currentHandle, BassFlags.MixerChanPause, BassFlags.MixerChanPause);
         }
@@ -803,6 +895,7 @@ public sealed class BassGaplessEngine : IDisposable
             {
                 BassMix.ChannelFlags(_currentHandle, 0, BassFlags.MixerChanPause);
                 _isPlaying = true;
+                if (_exclusiveRequested) ScheduleOutputChange();
             }
         }
     }
@@ -814,6 +907,7 @@ public sealed class BassGaplessEngine : IDisposable
         {
             _playWhenReady = false;
             _isPlaying = false;
+            if (_exclusiveRequested || ExclusiveActive) ScheduleOutputChange();
             oldCur = _currentHandle;
             _currentHandle = 0;
             _currentTrack = null;
@@ -822,7 +916,7 @@ public sealed class BassGaplessEngine : IDisposable
             if (oldCur != 0)
                 BassMix.MixerRemoveChannel(oldCur);
             if (_mixer != 0)
-                Bass.ChannelSetPosition(_mixer, 0, PositionFlags.Bytes);
+                Bass.ChannelSetPosition(_sharedMixer, 0, PositionFlags.Bytes);
         }
         if (oldCur != 0)
             _ = Task.Run(() => Bass.StreamFree(oldCur));
@@ -883,7 +977,7 @@ public sealed class BassGaplessEngine : IDisposable
             {
                 BassMix.ChannelSetPosition(_currentHandle, bytePos, PositionFlags.Bytes);
                 if (_mixer != 0)
-                    Bass.ChannelSetPosition(_mixer, 0, PositionFlags.Bytes);
+                    Bass.ChannelSetPosition(_sharedMixer, 0, PositionFlags.Bytes);
             }
         }
     }
@@ -903,12 +997,12 @@ public sealed class BassGaplessEngine : IDisposable
 
     public bool TryGetSpectrum(float[] fft128)
     {
-        int m = _mixer;
+        int m = _sharedMixer;
         if (m == 0 || fft128 == null || fft128.Length < 128)
             return false;
         try
         {
-            return Bass.ChannelGetData(m, fft128, (int)DataFlags.FFT256) > 0;
+            return ExclusiveActive ? _output.ReadSpectrum(fft128) : Bass.ChannelGetData(m, fft128, (int)DataFlags.FFT256) > 0;
         }
         catch
         {
@@ -918,10 +1012,15 @@ public sealed class BassGaplessEngine : IDisposable
 
     public void Dispose()
     {
-        lock (_lock)
+        lock (_outputGate)
         {
             if (_disposed) return;
             _disposed = true;
+            _output.Close();
+        }
+        lock (_lock)
+        {
+            if (_sharedMixer != 0) { Bass.StreamFree(_sharedMixer); _sharedMixer = 0; }
             _isPlaying = false;
             if (_currentHandle != 0) { try { Bass.StreamFree(_currentHandle); } catch { } _currentHandle = 0; }
             if (_nextHandle != 0) { try { Bass.StreamFree(_nextHandle); } catch { } _nextHandle = 0; }

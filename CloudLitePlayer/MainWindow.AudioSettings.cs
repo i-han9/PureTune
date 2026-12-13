@@ -189,6 +189,34 @@ public partial class MainWindow
         AudioDevicePopup.IsOpen = true;
     }
 
+    private void ExclusiveOutput_Click(object sender, RoutedEventArgs e)
+    {
+        _player.RequestExclusive(!_player.ExclusiveRequested);
+        SyncExclusiveButtons();
+    }
+
+    private void SyncExclusiveButtons()
+    {
+        bool requested = _player.ExclusiveRequested;
+        bool active = _player.ExclusiveActive;
+        string text = active ? "独占 · 开" : requested ? "独占 · 待机" : "独占 · 关";
+        string hint = active ? "WASAPI 独占 · 48 kHz 双声道，暂停时释放设备" :
+            requested ? "继续播放时自动申请独占" : "尝试独占当前输出设备，可能影响其他应用播放";
+        MiniExclusive.Content = BigExclusive.Content = QueueExclusive.Content = text;
+        MiniExclusive.ToolTip = BigExclusive.ToolTip = QueueExclusive.ToolTip = hint;
+    }
+
+    private void OutputChanged(string error) => Dispatcher.BeginInvoke(() =>
+    {
+        SyncExclusiveButtons();
+        if (_settings.ExclusiveOutput != _player.ExclusiveRequested)
+        {
+            _settings.ExclusiveOutput = _player.ExclusiveRequested;
+            AppSettingsService.SaveAsync(_settings);
+        }
+        if (error.Length != 0) ShowToast(error);
+    });
+
     private void AudioDeviceOption_Click(object sender, RoutedEventArgs e)
     {
         AudioDevicePopup.IsOpen = false;
@@ -196,6 +224,7 @@ public partial class MainWindow
             return;
 
         string savedName = device.Index < 0 ? string.Empty : device.Name;
+        if (_player.ExclusiveActive) { ShowToast("请先关闭独占再切换设备"); return; }
         bool ok = _player.SwitchOutputDevice(device.Index, savedName);
         if (ok)
         {
