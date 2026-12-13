@@ -41,12 +41,33 @@ public sealed class ImageCacheService : IDisposable
     private readonly SemaphoreSlim _decodeGate = new(3, 3);
     private readonly object _lock = new();
 
+    private static readonly string CoverDirectory = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CloudLitePlayer", "covers");
+    private const string EmbeddedPrefix = "embedded:";
+
+    // Called by the background library scan. Deduplicate artwork across an album
+    // without retaining image bytes in each row or writing one file per size.
+    internal static string CacheEmbeddedCover(byte[]? bytes)
+    {
+        if (bytes == null || bytes.Length == 0) return string.Empty;
+        string key = EmbeddedPrefix + Convert.ToHexString(SHA256.HashData(bytes));
+        string file = Path.Combine(CoverDirectory, $"{HashKey(key)}.jpg");
+        try
+        {
+            Directory.CreateDirectory(CoverDirectory);
+            if (!File.Exists(file) || new FileInfo(file).Length != bytes.Length)
+                File.WriteAllBytes(file, bytes);
+            return key;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return string.Empty;
+        }
+    }
+
     public ImageCacheService()
     {
-        _diskCacheDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "CloudLitePlayer",
-            "covers");
+        _diskCacheDir = CoverDirectory;
         Directory.CreateDirectory(_diskCacheDir);
 
         var handler = new SocketsHttpHandler
@@ -154,7 +175,8 @@ public sealed class ImageCacheService : IDisposable
     {
         try
         {
-            var diskFile = Path.Combine(_diskCacheDir, $"{HashKey(cacheKey)}.jpg");
+            bool embedded = sizedUrl.StartsWith(EmbeddedPrefix, StringComparison.Ordinal);
+            var diskFile = Path.Combine(_diskCacheDir, $"{HashKey(embedded ? sizedUrl : cacheKey)}.jpg");
             byte[]? bytes = null;
 
             if (File.Exists(diskFile))
@@ -165,6 +187,7 @@ public sealed class ImageCacheService : IDisposable
 
             if (bytes == null || bytes.Length == 0)
             {
+                if (embedded) return null;
                 bytes = await DownloadWithRetryAsync(sizedUrl);
                 if (bytes == null || bytes.Length == 0)
                     return null;

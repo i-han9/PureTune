@@ -162,7 +162,11 @@ public sealed class LocalMusicService
 
         string? parentDir = Path.GetFileName(Path.GetDirectoryName(path));
         string album = string.IsNullOrWhiteSpace(parentDir) ? "本地曲库" : parentDir;
-        long durationMs = ProbeDurationMs(path);
+        var metadata = LocalMusicMetadataReader.TryRead(path);
+        if (!string.IsNullOrWhiteSpace(metadata?.Title)) title = metadata.Title;
+        if (!string.IsNullOrWhiteSpace(metadata?.Artist)) artist = metadata.Artist;
+        if (!string.IsNullOrWhiteSpace(metadata?.Album)) album = metadata.Album;
+        long durationMs = metadata?.DurationMs > 0 ? metadata.DurationMs : ProbeDurationMs(path);
 
         return new TrackItem
         {
@@ -173,6 +177,7 @@ public sealed class LocalMusicService
             Name = title,
             Artists = artist,
             Album = album,
+            CoverUrl = ImageCacheService.CacheEmbeddedCover(metadata?.Picture),
             DurationMs = durationMs
         };
     }
