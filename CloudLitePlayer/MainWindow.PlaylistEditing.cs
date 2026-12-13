@@ -18,6 +18,7 @@ public partial class MainWindow
 
     private void TrackPlaylistMenu_RightClick(object sender, MouseButtonEventArgs e)
     {
+        if (_batchHost == TracksListBox) return;
         if (e.ChangedButton != MouseButton.Right || e.OriginalSource is not DependencyObject node ||
             ItemsControl.ContainerFromElement(TracksListBox, node) is not ListBoxItem { DataContext: TrackItem track } row)
             return;
@@ -62,6 +63,8 @@ public partial class MainWindow
         QueuePicker.Visibility = Visibility.Collapsed;
         QueueMenuActions.Visibility = collectOnly ? Visibility.Collapsed : Visibility.Visible;
         SongMenuTrack.Visibility = Visibility.Visible;
+        LocalRemoveAction.Visibility = !fromQueue && track.IsLocal && _activeViewKey == "local_music"
+            ? Visibility.Visible : Visibility.Collapsed;
         QueueRemoveAction.Visibility = fromQueue ? Visibility.Visible : Visibility.Collapsed;
         QueueAppendAction.Content = fromQueue ? "在此后插入" : "加入待播清单";
         QueueNextAction.IsEnabled = _player.CurrentTrack is not { } cur || cur.Id != track.Id || cur.Source != track.Source;
@@ -130,6 +133,7 @@ public partial class MainWindow
             : glass ? CreatePopupBackdrop() : null;
         SongMenuBackdrop.Visual = live ? MainViewportLayer : null;
         SongMenuFrost.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
+        if (glass) SongMenuTravel.Changed += SongMenuTravelChanged;
         UpdateSongMenuGlass();
         MoveSongActionLens(PlaylistAdd, animate: false);
         RevealSongMenu(SongMenuHost, SongMenuTravel, opening: true);
@@ -144,6 +148,7 @@ public partial class MainWindow
             SyncImmersiveAutoHideTimer();
         }
         // Don't keep a live copy of the scrolling song list once the popup is gone.
+        SongMenuTravel.Changed -= SongMenuTravelChanged;
         SongMenuBackdrop.Visual = null;
         SongMenuAmbient.Drawing = null;
         SongMenuHost.BeginAnimation(OpacityProperty, null);
@@ -165,14 +170,16 @@ public partial class MainWindow
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, UpdateSongMenuGlass);
     }
 
+    private void SongMenuTravelChanged(object? sender, EventArgs e) => UpdateSongMenuGlass();
+
     private void UpdateSongMenuGlass()
     {
         if (!AddToPlaylistPopup.IsOpen || !SongMenuHost.IsVisible ||
             !IsVisible || RootGrid.ActualWidth < 1 || RootGrid.ActualHeight < 1) return;
 
         // Translate through screen coordinates since Popup has a separate visual tree.
-        var origin = SongMenuHost.PointToScreen(new Point(0, -SongMenuTravel.Y));
-        var corner = SongMenuHost.PointToScreen(new Point(SongMenuHost.ActualWidth, SongMenuHost.ActualHeight - SongMenuTravel.Y));
+        var origin = SongMenuHost.PointToScreen(new Point());
+        var corner = SongMenuHost.PointToScreen(new Point(SongMenuHost.ActualWidth, SongMenuHost.ActualHeight));
         SetAmbientRegion(SongMenuAmbient, new Rect(RootGrid.PointFromScreen(origin), RootGrid.PointFromScreen(corner)));
         if (SongMenuBackdrop.Visual != null)
         {
@@ -276,27 +283,32 @@ public partial class MainWindow
         _editingPlaylist = true;
         try
         {
-            bool qq = song.Source == MusicSource.QQ;
-            bool StillOwned(PlaylistItem list) => _activeSource == song.Source &&
-                _createdPlaylists.Any(p => p.Id == list.Id && p.Source == song.Source &&
-                    p.ExternalKind == list.ExternalKind && p.ExternalId == list.ExternalId && p.IsMine);
-
-            Task<List<TrackItem>> Read(PlaylistItem p) => qq
-                ? _qq.GetPlaylistSongsAsync(p.ExternalId, p.ExternalKind, requireComplete: true, verifySongId: song.Id)
-                : _api.GetPlaylistTracksAsync(p.Id, requireComplete: true);
-
-            Task<bool> Write(PlaylistItem list, TrackItem track, bool add)
-            {
-                if (!StillOwned(list)) throw new InvalidOperationException();
-                return qq ? _qq.ChangePlaylistSongAsync(list, track, add)
-                    : _api.ChangePlaylistSongAsync(list.Id, track.Id, add);
-            }
-
-            var editor = new PlaylistSongEditor(Read, Write, ApplyPlaylistEdit);
+            var editor = CreateSongEditor(song, ApplyPlaylistEdit);
             ShowToast("正在同步歌单…");
             ShowToast(await editor.EditAsync(song, from, to));
         }
         finally { _editingPlaylist = false; }
+    }
+
+    private PlaylistSongEditor CreateSongEditor(TrackItem song, Action<PlaylistItem, List<TrackItem>> refresh)
+    {
+        bool qq = song.Source == MusicSource.QQ;
+        bool StillOwned(PlaylistItem list) => _activeSource == song.Source &&
+            _createdPlaylists.Any(p => p.Id == list.Id && p.Source == song.Source &&
+                p.ExternalKind == list.ExternalKind && p.ExternalId == list.ExternalId && p.IsMine);
+
+        Task<List<TrackItem>> Read(PlaylistItem p) => qq
+            ? _qq.GetPlaylistSongsAsync(p.ExternalId, p.ExternalKind, requireComplete: true, verifySongId: song.Id)
+            : _api.GetPlaylistTracksAsync(p.Id, requireComplete: true);
+
+        Task<bool> Write(PlaylistItem list, TrackItem track, bool add)
+        {
+            if (!StillOwned(list)) throw new InvalidOperationException();
+            return qq ? _qq.ChangePlaylistSongAsync(list, track, add)
+                : _api.ChangePlaylistSongAsync(list.Id, track.Id, add);
+        }
+
+        return new PlaylistSongEditor(Read, Write, refresh);
     }
 
     private void ApplyPlaylistEdit(PlaylistItem playlist, List<TrackItem> tracks)

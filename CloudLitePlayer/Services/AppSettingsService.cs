@@ -7,7 +7,7 @@ namespace CloudLitePlayer.Services;
 
 public class AppSettings
 {
-    public const string CurrentAppVersion = "1.2.1";
+    public const string CurrentAppVersion = "1.2.9";
 
     public string LastSeenVersion { get; set; } = string.Empty;
     public bool StartInBackground { get; set; }
@@ -21,9 +21,12 @@ public class AppSettings
     public bool GlassQualityUserCustomized { get; set; } = false;
     public bool EnableAmbientMotion { get; set; } = true;
     public bool IsSidebarCollapsed { get; set; } = false;
+    public string LocalMusicSection { get; set; } = "Songs";
+    public bool SkipRoamConfirmation { get; set; }
     public bool ExclusiveOutput { get; set; }
     public bool EnableCoverRhythm { get; set; } = true;
     public bool EnableLyricsVisualizer { get; set; } = true;
+    public bool AutoMatchLocalLyrics { get; set; } = true;
     public bool EstimateLyricSweep { get; set; } = true;
     public bool EnableLyricBlur { get; set; } = true;
     public int LyricBlurStrengthPercent { get; set; } = 100;
@@ -217,45 +220,27 @@ public static class AppSettingsService
 
     private static readonly string LastQueuePath = Path.Combine(AppPaths.DataDirectory, "last_queue.json");
 
-    public static void SaveLastQueue(string sourceName, IReadOnlyList<TrackItem> queue, long activeTrackId)
+    public static void SaveLastQueue(string sourceName, IReadOnlyList<TrackItem> queue)
     {
+        string temp = LastQueuePath + ".tmp";
         try
         {
-            if (queue == null) return;
             if (queue.Count == 0) { File.Delete(LastQueuePath); return; }
-
-            // 超大歌单（如数千首红心）围绕当前播放位截取最多 500 首，读写仅需几毫秒且保留前后数百首连播
-            const int maxSaved = 500;
-            int start = 0;
-            int count = queue.Count;
-            if (count > maxSaved)
-            {
-                int idx = -1;
-                for (int i = 0; i < queue.Count; i++)
+            Directory.CreateDirectory(AppPaths.DataDirectory);
+            // Serialize the full selection incrementally and never replace a good queue with a partial write.
+            using (var stream = File.Create(temp))
+                JsonSerializer.Serialize(stream, new
                 {
-                    if (queue[i].Id == activeTrackId) { idx = i; break; }
-                }
-                if (idx < 0) idx = 0;
-                start = Math.Clamp(idx - 100, 0, Math.Max(0, count - maxSaved));
-                count = maxSaved;
-            }
-
-            var list = new List<SavedTrackSnapshot>(count);
-            for (int i = start; i < start + count; i++)
-                list.Add(SavedTrackSnapshot.FromTrack(queue[i]));
-
-            var payload = new SavedQueueSnapshot
-            {
-                SourceName = sourceName ?? string.Empty,
-                Tracks = list
-            };
-
-            var dir = Path.GetDirectoryName(LastQueuePath);
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
-            File.WriteAllText(LastQueuePath, JsonSerializer.Serialize(payload));
+                    SourceName = sourceName ?? string.Empty,
+                    Tracks = queue.Select(SavedTrackSnapshot.FromTrack)
+                });
+            File.Move(temp, LastQueuePath, overwrite: true);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            DiagnosticLogger.Error("Queue", "Unable to persist queue", ex);
+            try { File.Delete(temp); } catch { }
+        }
     }
 
     public static (string SourceName, List<TrackItem> Tracks) LoadLastQueue()

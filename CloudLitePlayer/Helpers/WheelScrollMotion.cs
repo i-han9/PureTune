@@ -2,11 +2,12 @@ namespace CloudLitePlayer.Helpers;
 
 // Each input contributes a finite impulse; overlapping inputs add without
 // restarting older impulses or competing to set the viewer's offset.
-internal sealed class WheelScrollMotion(bool horizontal, double initialOffset, TrackScrollPanel? trackPanel, WheelInputCadence? cadence)
+internal sealed class WheelScrollMotion(bool horizontal, double initialOffset, TrackScrollPanel? trackPanel, WheelInputCadence? cadence, double pixelScale = 0)
 {
     internal const double DistancePerDetent = 110.4;
     private readonly List<(double Start, double Distance, double Duration)> _steps = [];
     private double _target = initialOffset;
+    private double _unroundedTarget = initialOffset;
 
     internal bool Horizontal { get; } = horizontal;
     internal TrackScrollPanel? TrackPanel { get; } = trackPanel;
@@ -18,9 +19,14 @@ internal sealed class WheelScrollMotion(bool horizontal, double initialOffset, T
         {
             // Reverse from the displayed position without waiting for the old tail.
             _steps.Clear();
-            _target = offset;
+            _unroundedTarget = _target = offset;
         }
-        double next = Math.Clamp(_target + delta, 0, limit);
+        // WPF rounds the arranged offset at rest. Match that endpoint during
+        // interpolation, retaining fractional wheel input for subsequent steps.
+        _unroundedTarget = Math.Clamp(_unroundedTarget + delta, 0, limit);
+        double next = pixelScale > 0 && _unroundedTarget < limit
+            ? Math.Min(limit, Math.Round(_unroundedTarget * pixelScale) / pixelScale)
+            : _unroundedTarget;
         if (next != _target)
         {
             double duration = cadence?.Duration(now, delta) ?? (Horizontal ? 0.23 : 0.175);

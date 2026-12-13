@@ -20,6 +20,7 @@ public partial class MainWindow
     private void SetCoverQueue(bool open, bool animate)
     {
         if (_coverQueueOpen == open) return;
+        EndBatchForNavigation();
         _coverQueueOpen = open;
         int generation = ++_coverQueueGeneration;
         if (open)
@@ -98,12 +99,12 @@ public partial class MainWindow
         CoverQueueEmpty.Visibility = _player.Queue.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         CoverQueueArtist.Text = current?.Artists ?? "";
         CoverQueueList.SelectedItem = current;
-        if (current == null || !scrollToCurrent) return;
+        if (current == null || !scrollToCurrent || _batchHost == CoverQueueList) return;
         if (FindDescendant<ScrollViewer>(CoverQueueList) is { } scroll) CancelWheelScroll(scroll);
         CoverQueueList.ScrollIntoView(current);
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
         {
-            if (!_coverQueueOpen || !ReferenceEquals(current, _player.CurrentTrack)) return;
+            if (!_coverQueueOpen || _batchHost == CoverQueueList || !ReferenceEquals(current, _player.CurrentTrack)) return;
             var viewer = FindDescendant<ScrollViewer>(CoverQueueList);
             if (viewer != null && CoverQueueList.ItemContainerGenerator.ContainerFromItem(current) is FrameworkElement row)
                 viewer.ScrollToVerticalOffset(viewer.VerticalOffset + row.TranslatePoint(new Point(), viewer).Y);

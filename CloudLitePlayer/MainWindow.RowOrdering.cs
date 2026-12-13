@@ -62,7 +62,7 @@ public partial class MainWindow
     private void BeginRowPress(object sender, MouseButtonEventArgs e)
     {
         ClearDrag();
-        if (e.ClickCount != 1 || sender is not ListBox list || e.OriginalSource is not DependencyObject node ||
+        if (sender == _batchHost || e.ClickCount != 1 || sender is not ListBox list || e.OriginalSource is not DependencyObject node ||
             ItemsControl.ContainerFromElement(list, node) is not ListBoxItem { DataContext: TrackItem song } row) return;
         var playlist = list == TracksListBox ? SortablePlaylist() : null;
         if (list == TracksListBox && playlist == null) return;

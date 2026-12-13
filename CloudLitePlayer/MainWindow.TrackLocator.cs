@@ -57,7 +57,9 @@ public partial class MainWindow
 
     private void UpdateTrackLocator(ListBox list)
     {
-        var (button, index) = _trackLocators[list];
+        // The wheel driver also serves catalog grids and other lists without a locator.
+        if (!_trackLocators.TryGetValue(list, out var locator)) return;
+        var (button, index) = locator;
         bool hasRow = index >= 0 && index < list.Items.Count;
         bool show = list.IsVisible && list.IsHitTestVisible && (hasRow ||
             list == TracksListBox && _player.CurrentTrack != null && _player.Queue.Count > 0);

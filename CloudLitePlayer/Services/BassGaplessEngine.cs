@@ -122,7 +122,22 @@ public sealed class BassGaplessEngine : IDisposable
     }
 
     private bool _initialized;
+    internal static int LoadDecoder(string name)
+    {
+        var paths = AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") as string ?? string.Empty;
+        foreach (string dir in paths.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                                    .Prepend(AppContext.BaseDirectory))
+        {
+            string path = Path.Combine(dir, name);
+            if (!File.Exists(path)) continue;
+            int handle = Bass.PluginLoad(path);
+            if (handle != 0) return handle;
+        }
+        return 0;
+    }
+
     private int _flacPlugin;
+    private int _alacPlugin;
     private int _mixer;
 
     private int _currentHandle;
@@ -304,15 +319,9 @@ public sealed class BassGaplessEngine : IDisposable
             Bass.CurrentDevice = 0;
             // BASS loads plugins itself. In a single-file build the host extracts native
             // libraries into its own search directory, separate from the player's EXE.
-            var nativePaths = AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") as string ?? string.Empty;
-            foreach (string directory in nativePaths.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-                         .Prepend(AppContext.BaseDirectory))
-            {
-                string flacPath = Path.Combine(directory, "bassflac.dll");
-                if (File.Exists(flacPath) && (_flacPlugin = Bass.PluginLoad(flacPath)) != 0)
-                    break;
-            }
-            DiagnosticLogger.Info("BASS", $"Loaded bassflac.dll (handle={_flacPlugin})");
+            _flacPlugin = LoadDecoder("bassflac.dll");
+            _alacPlugin = LoadDecoder("bassalac.dll");
+            DiagnosticLogger.Info("BASS", $"Decoder handles FLAC={_flacPlugin}, ALAC={_alacPlugin}");
 
             if (MixerForRate(DefaultRate) == 0)
             {
@@ -971,6 +980,7 @@ public sealed class BassGaplessEngine : IDisposable
             if (_nextHandle != 0) { try { Bass.StreamFree(_nextHandle); } catch { } _nextHandle = 0; }
             if (_mixer != 0) { try { Bass.StreamFree(_mixer); } catch { } _mixer = 0; }
             if (_flacPlugin != 0) { try { Bass.PluginFree(_flacPlugin); } catch { } _flacPlugin = 0; }
+            if (_alacPlugin != 0) { try { Bass.PluginFree(_alacPlugin); } catch { } _alacPlugin = 0; }
             if (_initialized) { try { Bass.CurrentDevice = 0; Bass.Free(); } catch { } _initialized = false; }
         }
     }

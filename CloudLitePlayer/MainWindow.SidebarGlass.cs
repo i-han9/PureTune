@@ -109,7 +109,7 @@ public partial class MainWindow
         }
 
         var plane = _isSidebarCollapsed ? CompactLensFlight : SidebarLensFlight;
-        if (!SidebarLens.IsVisible || !seat.IsVisible || seat.ActualWidth < 1 || seat.ActualHeight < 1 ||
+        if (_isSidebarAnimating || !SidebarLens.IsVisible || !seat.IsVisible || seat.ActualWidth < 1 || seat.ActualHeight < 1 ||
             !plane.IsVisible || NormalizedGlassIntensity == "Off" || !SystemParameters.ClientAreaAnimation ||
             !FullyVisibleInScroll(seat) || !FullyVisibleInScroll(SidebarLens))
         {

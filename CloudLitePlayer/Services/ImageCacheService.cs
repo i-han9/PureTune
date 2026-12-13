@@ -21,11 +21,20 @@ public sealed class ImageCacheService : IDisposable
     // Separate pools so large covers never pile up in RAM
     private readonly Dictionary<string, LinkedListNode<(string Key, BitmapImage Image)>> _smallMap = new();
     private readonly LinkedList<(string Key, BitmapImage Image)> _smallLru = new();
-    private const int MaxSmallEntries = 96; // ~1.5 MiB for 64px queue thumbnails, including prefetched pages.
+    private const int MaxSmallEntries = 128;
+    private const long SmallBudget = 12L * 1024 * 1024;
+    private long _smallBytes;
+    private readonly Dictionary<(int Size, string Hash), WeakReference<BitmapImage>> _artByContent = new();
 
     private readonly Dictionary<string, LinkedListNode<(string Key, BitmapImage Image)>> _largeMap = new();
     private readonly LinkedList<(string Key, BitmapImage Image)> _largeLru = new();
-    private const int MaxLargeEntries = 4;
+    // Keep a gallery-sized working set, bounded even for unusually tall artwork.
+    private const int MaxLargeEntries = 72;
+    private const long LargeBudget = 30L * 1024 * 1024;
+    private long _largeBytes;
+    private static long BitmapBytes(BitmapImage image) =>
+        (long)image.PixelWidth * image.PixelHeight * Math.Max(4, (image.Format.BitsPerPixel + 7) / 8)
+        + (image.StreamSource is MemoryStream stream && stream.TryGetBuffer(out var bytes) ? bytes.Count : 0);
 
     // Lists, prefetch, media controls and ambient colours use the small preview pipeline.
     private const int MaxDecodeSize = 400;
@@ -114,6 +123,8 @@ public sealed class ImageCacheService : IDisposable
 
     public async Task<BitmapImage?> GetLyricsCoverAsync(string? url, CancellationToken ct = default)
     {
+        if (LocalArtwork.IsLocal(url))
+            return await GetSizedImageAsync(url!, LyricsCoverSize, ct).ConfigureAwait(false);
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
             return null;
@@ -152,7 +163,7 @@ public sealed class ImageCacheService : IDisposable
     {
         var cacheKey = $"{sizedUrl}#{decodeSize}";
         var task = _inFlight.GetOrAdd(cacheKey, _ =>
-            new Lazy<Task<BitmapImage?>>(() => FetchAndDecodeCoreAsync(sizedUrl, cacheKey, decodeSize))).Value;
+            new Lazy<Task<BitmapImage?>>(() => Task.Run(() => FetchAndDecodeCoreAsync(sizedUrl, cacheKey, decodeSize)))).Value;
         return ct.CanBeCanceled ? task.WaitAsync(ct) : task;
     }
 
@@ -160,28 +171,33 @@ public sealed class ImageCacheService : IDisposable
     {
         try
         {
-            var diskFile = Path.Combine(_diskCacheDir, $"{HashKey(cacheKey)}.jpg");
+            bool local = LocalArtwork.IsLocal(sizedUrl);
             byte[]? bytes = null;
-
-            if (File.Exists(diskFile))
+            if (!local)
             {
-                try { bytes = await File.ReadAllBytesAsync(diskFile).ConfigureAwait(false); }
-                catch { bytes = null; }
-            }
+                var diskFile = Path.Combine(_diskCacheDir, $"{HashKey(cacheKey)}.jpg");
 
-            if (bytes == null || bytes.Length == 0)
-            {
-                bytes = await DownloadWithRetryAsync(sizedUrl).ConfigureAwait(false);
+                if (File.Exists(diskFile))
+                {
+                    try { bytes = await File.ReadAllBytesAsync(diskFile).ConfigureAwait(false); }
+                    catch { bytes = null; }
+                }
+
                 if (bytes == null || bytes.Length == 0)
-                    return null;
-                _ = SaveToDiskAsync(diskFile, bytes);
+                {
+                    bytes = await DownloadWithRetryAsync(sizedUrl).ConfigureAwait(false);
+                    if (bytes == null || bytes.Length == 0)
+                        return null;
+                    _ = SaveToDiskAsync(diskFile, bytes);
+                }
             }
 
             await _decodeGate.WaitAsync().ConfigureAwait(false);
-            BitmapImage bmp;
+            BitmapImage? bmp;
             try
             {
-                bmp = await Task.Run(() => DecodeBitmap(bytes, decodeSize)).ConfigureAwait(false);
+                bmp = local ? DecodeLocal(sizedUrl, decodeSize) : DecodeBitmap(bytes!, decodeSize);
+                if (bmp == null) return null;
             }
             finally
             {
@@ -202,9 +218,13 @@ public sealed class ImageCacheService : IDisposable
                 {
                     var node = lru.AddFirst((cacheKey, bmp));
                     map[cacheKey] = node;
-                    while (lru.Count > limit)
+                    if (isSmall) _smallBytes += BitmapBytes(bmp);
+                    else _largeBytes += BitmapBytes(bmp);
+                    while (lru.Count > limit || (isSmall ? _smallBytes > SmallBudget : _largeBytes > LargeBudget) && lru.Count > 0)
                     {
                         var last = lru.Last!;
+                        if (isSmall) _smallBytes -= BitmapBytes(last.Value.Image);
+                        else _largeBytes -= BitmapBytes(last.Value.Image);
                         map.Remove(last.Value.Key);
                         lru.RemoveLast();
                     }
@@ -274,18 +294,69 @@ public sealed class ImageCacheService : IDisposable
         }
     }
 
+    private BitmapImage? DecodeLocal(string key, int size)
+    {
+        try
+        {
+            using var view = LocalArtwork.OpenMappedPicture(key);
+            if (view != null) return DecodeLocalPicture(view, size);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+            or NotSupportedException or ArgumentException or FormatException or OverflowException
+            or System.Runtime.InteropServices.COMException)
+        {
+            // Unsupported mapping or image. The normal path also tries external artwork.
+        }
+        foreach (var bytes in LocalArtwork.ReadPictures(key))
+        {
+            try
+            {
+                using var stream = new MemoryStream(bytes, 0, bytes.Length, writable: false, publiclyVisible: true);
+                return DecodeLocalPicture(stream, size);
+            }
+            catch (Exception ex) when (ex is IOException or FormatException or NotSupportedException
+                or ArgumentException or System.Runtime.InteropServices.COMException) { }
+        }
+        return null;
+    }
+
+    // Tracks in a local album commonly embed the exact same JPEG. Compare bytes, never album
+    // names: different editions and track-specific artwork must not share the wrong cover.
+    private BitmapImage DecodeLocalPicture(Stream stream, int size)
+    {
+        if (size > 100) return DecodeBitmap(stream, size);
+        var key = (size, Convert.ToHexString(SHA256.HashData(stream)));
+        lock (_lock)
+        {
+            if (_artByContent.TryGetValue(key, out var weak) && weak.TryGetTarget(out var hit))
+                return hit;
+        }
+        stream.Position = 0;
+        var picture = DecodeBitmap(stream, size);
+        lock (_lock)
+        {
+            if (_artByContent.Count >= 256) _artByContent.Clear();
+            _artByContent[key] = new WeakReference<BitmapImage>(picture);
+        }
+        return picture;
+    }
+
     private static BitmapImage DecodeBitmap(byte[] bytes, int decodeSize)
     {
+        using var ms = new MemoryStream(bytes, 0, bytes.Length, writable: false, publiclyVisible: true);
+        return DecodeBitmap(ms, decodeSize);
+    }
+
+    private static BitmapImage DecodeBitmap(Stream ms, int decodeSize)
+    {
         var bmp = new BitmapImage();
-        using var ms = new MemoryStream(bytes);
         bmp.BeginInit();
         bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
         bmp.CacheOption = BitmapCacheOption.OnLoad;
         if (decodeSize > MaxDecodeSize)
         {
             // Keep smaller originals at native resolution, including NetEase albums below the requested size.
-            using var metadata = new MemoryStream(bytes, writable: false);
-            var frame = BitmapDecoder.Create(metadata, BitmapCreateOptions.DelayCreation, BitmapCacheOption.OnDemand).Frames[0];
+            var frame = BitmapDecoder.Create(ms, BitmapCreateOptions.DelayCreation, BitmapCacheOption.OnDemand).Frames[0];
             if (Math.Max(frame.PixelWidth, frame.PixelHeight) > decodeSize)
             {
                 if (frame.PixelWidth >= frame.PixelHeight) bmp.DecodePixelWidth = decodeSize;
@@ -296,6 +367,7 @@ public sealed class ImageCacheService : IDisposable
         {
             bmp.DecodePixelWidth = decodeSize;
         }
+        ms.Position = 0;
         bmp.StreamSource = ms;
         bmp.EndInit();
         bmp.Freeze();
@@ -336,6 +408,7 @@ public sealed class ImageCacheService : IDisposable
         {
             _largeMap.Clear();
             _largeLru.Clear();
+            _largeBytes = 0;
         }
     }
 
@@ -363,10 +436,13 @@ public sealed class ImageCacheService : IDisposable
         {
             lock (_lock)
             {
+                _artByContent.Clear();
+                _smallBytes = 0;
                 _smallMap.Clear();
                 _smallLru.Clear();
                 _largeMap.Clear();
                 _largeLru.Clear();
+                _largeBytes = 0;
             }
 
             if (Directory.Exists(_diskCacheDir))

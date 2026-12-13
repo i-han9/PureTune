@@ -9,35 +9,44 @@ internal sealed class LocalMusicMetadata
     public string Title { get; set; } = string.Empty;
     public string Artist { get; set; } = string.Empty;
     public string Album { get; set; } = string.Empty;
+    public string AlbumArtist { get; set; } = "";
+    public string Date { get; set; } = "";
+    public int Track { get; set; }
+    public int Disc { get; set; }
+    public Models.LocalTrackTags Tags => new(AlbumArtist, Date, Disc, Track);
+    public byte[]? Picture { get; set; }
+    internal (long Offset, int Length)? PictureRegion { get; set; }
+    public bool FrontCover { get; set; }
     public long DurationMs { get; set; }
 }
 
 /// <summary>
 /// Bounded, read-only metadata parsing. No Shell/WinRT apartment, audio device, native DLL, or network
-/// is needed. Recognizes the same basic containers as BASS + BASSFLAC, not arbitrary renamed files.
+/// is needed. Recognizes the basic containers supported by BASS, BASSFLAC and BASSALAC, not arbitrary renamed files.
 /// MPEG duration uses Xing/VBRI when present, otherwise the first frame's bitrate (CBR estimate).
 /// Container checks are not a replacement for the playback decoder's full bitstream validation.
 /// </summary>
-internal static class LocalMusicMetadataReader
+internal static partial class LocalMusicMetadataReader
 {
     private const int MaxTagBytes = 16 * 1024 * 1024;
     private const int MaxCommentBytes = 1024 * 1024;
 
-    public static LocalMusicMetadata? TryRead(string path)
+    public static LocalMusicMetadata? TryRead(string path, bool picture = false)
     {
         try
         {
             if (Path.GetExtension(path).Equals(".ncm", StringComparison.OrdinalIgnoreCase))
-                return NcmAudioService.TryReadMetadata(path);
+                return NcmAudioService.TryReadMetadata(path, picture);
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.RandomAccess);
             if (stream.Length < 12) return null;
             var result = Path.GetExtension(path).ToLowerInvariant() switch
             {
                 ".wav" => ReadWave(stream),
-                ".flac" => ReadFlac(stream),
+                ".flac" => ReadFlac(stream, picture),
+                ".m4a" or ".m4b" or ".mp4" => ReadMp4(stream, picture),
                 ".aif" or ".aiff" => ReadAiff(stream),
-                ".ogg" => ReadOgg(stream),
-                ".mp3" or ".mp2" or ".mp1" => ReadMpeg(stream),
+                ".ogg" => ReadOgg(stream, picture),
+                ".mp3" or ".mp2" or ".mp1" => ReadMpeg(stream, picture),
                 _ => null
             };
             return result?.DurationMs > 0 ? result : null;
@@ -94,7 +103,7 @@ internal static class LocalMusicMetadataReader
         }
     }
 
-    private static LocalMusicMetadata ReadFlac(FileStream stream)
+    private static LocalMusicMetadata ReadFlac(FileStream stream, bool picture)
     {
         Require(Is(ReadAt(stream, 0, 4), 0, "fLaC"));
         var result = new LocalMusicMetadata();
@@ -120,6 +129,8 @@ internal static class LocalMusicMetadataReader
                 result.DurationMs = Milliseconds(samples, sampleRate);
                 hasStreamInfo = true;
             }
+            else if (picture && kind == 6 && !result.FrontCover && size >= 32)
+                ReadFlacPicture(ReadAt(stream, offset, size), result);
             else if (kind == 4 && size <= MaxCommentBytes) ReadVorbisComments(ReadAt(stream, offset, size), 0, result);
             offset += size;
         }
@@ -168,14 +179,14 @@ internal static class LocalMusicMetadataReader
         return result;
     }
 
-    private static LocalMusicMetadata ReadOgg(FileStream stream)
+    private static LocalMusicMetadata ReadOgg(FileStream stream, bool picture)
     {
         var result = new LocalMusicMetadata();
         long offset = 0;
         uint serial = 0, sampleRate = 0;
         using var packet = new MemoryStream();
         int packetIndex = 0;
-        while (offset < stream.Length && offset < MaxCommentBytes && packetIndex < 2)
+        while (offset < stream.Length && offset < MaxTagBytes && packetIndex < 2)
         {
             var page = ReadAt(stream, offset, 27);
             Require(Is(page, 0, "OggS") && page[4] == 0);
@@ -187,7 +198,7 @@ internal static class LocalMusicMetadataReader
             int bodyOffset = 0;
             foreach (var length in lacing)
             {
-                Require(packet.Length + length <= MaxCommentBytes);
+                Require(packet.Length + length <= MaxTagBytes);
                 packet.Write(body, bodyOffset, length);
                 bodyOffset += length;
                 if (length == 255) continue;
@@ -198,7 +209,7 @@ internal static class LocalMusicMetadataReader
                     sampleRate = U32(data, 12);
                 }
                 else if (packetIndex == 1 && data.Length >= 7 && data[0] == 3 && Is(data, 1, "vorbis"))
-                    ReadVorbisComments(data, 7, result);
+                    ReadVorbisComments(data, 7, result, picture);
                 packet.SetLength(0);
                 packetIndex++;
                 if (packetIndex >= 2) break;
@@ -225,7 +236,58 @@ internal static class LocalMusicMetadataReader
         return result;
     }
 
-    private static void ReadVorbisComments(byte[] bytes, int offset, LocalMusicMetadata result)
+    private static void ReadFlacPicture(byte[] data, LocalMusicMetadata result)
+    {
+        // Skip the variable MIME and description fields, then four image properties.
+        int cursor = 4;
+        for (int i = 0; i < 2; i++)
+        {
+            if (cursor > data.Length - 4) return;
+            uint length = Be32(data, cursor);
+            cursor += 4;
+            if (length > data.Length - cursor) return;
+            cursor += (int)length;
+        }
+        if (cursor > data.Length - 20) return;
+        uint count = Be32(data, cursor + 16);
+        if (count <= data.Length - cursor - 20)
+            SetPicture(data.AsSpan(cursor + 20, (int)count), Be32(data, 0) == 3, result);
+    }
+
+    private static bool IsPicture(ReadOnlySpan<byte> data) =>
+        data.StartsWith(new byte[] { 0xff, 0xd8, 0xff }) ||
+        data.StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+
+    private static void SetPicture(ReadOnlySpan<byte> data, bool front, LocalMusicMetadata result)
+    {
+        if (result.Picture != null && !front) return;
+        if (!IsPicture(data)) return;
+        result.Picture = data.ToArray();
+        result.FrontCover = front;
+    }
+
+    private static void ReadId3Picture(ReadOnlySpan<byte> frame, bool legacy, LocalMusicMetadata result)
+    {
+        if (frame.Length < 6) return;
+        int cursor = legacy ? 4 : frame[1..].IndexOf((byte)0) + 2;
+        if (cursor < 2 || cursor >= frame.Length) return;
+        bool front = frame[cursor++] == 3;
+        int width = frame[0] is 1 or 2 ? 2 : 1;
+        while (cursor <= frame.Length - width)
+        {
+            if (frame[cursor] == 0 && (width == 1 || frame[cursor + 1] == 0))
+            {
+                SetPicture(frame[(cursor + width)..], front, result);
+                return;
+            }
+            cursor += width;
+        }
+    }
+
+    private static int Number(string value) =>
+        int.TryParse(value.Split('/')[0], out var n) && n > 0 ? n : 0;
+
+    private static void ReadVorbisComments(byte[] bytes, int offset, LocalMusicMetadata result, bool picture = false)
     {
         if (offset + 4 > bytes.Length) return;
         uint vendorLength = U32(bytes, offset);
@@ -239,6 +301,7 @@ internal static class LocalMusicMetadataReader
             uint length = U32(bytes, offset);
             offset += 4;
             if (length > bytes.Length - offset) return;
+            if (length > MaxCommentBytes && !picture) { offset += (int)length; continue; }
             string comment = Encoding.UTF8.GetString(bytes, offset, (int)length);
             offset += (int)length;
             int equals = comment.IndexOf('=');
@@ -248,13 +311,28 @@ internal static class LocalMusicMetadataReader
             else if (key.Equals("ARTIST", StringComparison.OrdinalIgnoreCase))
                 result.Artist = string.IsNullOrEmpty(result.Artist) ? value : result.Artist + " / " + value;
             else if (key.Equals("ALBUM", StringComparison.OrdinalIgnoreCase)) result.Album = value;
+            else if (key.Equals("ALBUMARTIST", StringComparison.OrdinalIgnoreCase) || key.Equals("ALBUM ARTIST", StringComparison.OrdinalIgnoreCase)) result.AlbumArtist = value;
+            else if (key.Equals("DATE", StringComparison.OrdinalIgnoreCase)) result.Date = value;
+            else if (key.Equals("TRACKNUMBER", StringComparison.OrdinalIgnoreCase)) result.Track = Number(value);
+            else if (key.Equals("DISCNUMBER", StringComparison.OrdinalIgnoreCase)) result.Disc = Number(value);
+            else if (picture && !result.FrontCover)
+            {
+                try
+                {
+                    if (key.Equals("METADATA_BLOCK_PICTURE", StringComparison.OrdinalIgnoreCase))
+                        ReadFlacPicture(Convert.FromBase64String(value), result);
+                    else if (key.Equals("COVERART", StringComparison.OrdinalIgnoreCase))
+                        SetPicture(Convert.FromBase64String(value), false, result);
+                }
+                catch (FormatException) { } // A corrupt artwork tag does not invalidate the audio.
+            }
         }
     }
 
-    private static LocalMusicMetadata ReadMpeg(FileStream stream)
+    private static LocalMusicMetadata ReadMpeg(FileStream stream, bool picture)
     {
         var result = new LocalMusicMetadata();
-        long start = ReadId3(stream, result), end = stream.Length;
+        long start = ReadId3(stream, result, picture), end = stream.Length;
         if (end >= 128)
         {
             var tag = ReadAt(stream, end - 128, 128);
@@ -326,7 +404,7 @@ internal static class LocalMusicMetadataReader
         return new(version, layer, sampleRate, bitrate, samples, length, ((h >> 6) & 3) == 3, (h & 0x10000) == 0);
     }
 
-    private static long ReadId3(FileStream stream, LocalMusicMetadata result)
+    private static long ReadId3(FileStream stream, LocalMusicMetadata result, bool picture)
     {
         var header = ReadAt(stream, 0, 10);
         if (!Is(header, 0, "ID3")) return 0;
@@ -358,13 +436,19 @@ internal static class LocalMusicMetadataReader
             offset += frameHeaderSize;
             if (length <= 0 || length > tag.Length - offset) break;
             bool encoded = header[3] == 3 ? (tag[offset - 1] & 0xc0) != 0 : header[3] == 4 && (tag[offset - 1] & 0x4c) != 0;
-            if (!encoded && id is "TIT2" or "TT2" or "TPE1" or "TP1" or "TALB" or "TAL")
+            if (!encoded && id is "TIT2" or "TT2" or "TPE1" or "TP1" or "TALB" or "TAL" or "TPE2" or "TP2" or "TRCK" or "TRK" or "TPOS" or "TPA" or "TDRC" or "TYER" or "TYE")
             {
                 string value = ReadId3Text(tag.AsSpan(offset, length));
                 if (id is "TIT2" or "TT2") result.Title = value;
                 else if (id is "TPE1" or "TP1") result.Artist = value;
+                else if (id is "TPE2" or "TP2") result.AlbumArtist = value;
+                else if (id is "TRCK" or "TRK") result.Track = Number(value);
+                else if (id is "TPOS" or "TPA") result.Disc = Number(value);
+                else if (id is "TDRC" or "TYER" or "TYE") result.Date = value;
                 else result.Album = value;
             }
+            if (picture && !encoded && id is ("APIC" or "PIC"))
+                ReadId3Picture(tag.AsSpan(offset, length), id == "PIC", result);
             offset += length;
         }
         return end;

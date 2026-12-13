@@ -1,3 +1,4 @@
+using CloudLitePlayer.Helpers;
 using CloudLitePlayer.Models;
 using CloudLitePlayer.Services;
 
@@ -37,7 +38,9 @@ internal static class QueueChecks
             },
             (p, tracks) => { if (p == target && tracks.SequenceEqual([song])) refreshes++; });
         await editor.EditAsync(song, null, target);
+        Require(editor.Confirmed && !editor.Skipped, "Read-back confirmed");
         await editor.EditAsync(song, null, target);
+        Require(editor.Skipped && !editor.Confirmed, "Duplicate is skipped");
         await editor.EditAsync(song, null, other);
         await editor.EditAsync(song, null, liked);
         Require(writes == 1 && refreshes == 2 && song.IsLiked && contents.SequenceEqual([song]),
@@ -63,8 +66,42 @@ internal static class QueueChecks
         Console.WriteLine("PASS QQ QRC, NetEase YRC and optional line sweep");
     }
 
+    private static void CheckWheelMotion()
+    {
+        foreach (double dpi in new[] { 1d, 1.25, 1.5, 2 })
+        {
+            var motion = new WheelScrollMotion(false, 0, null, new WheelInputCadence(), dpi);
+            double step = WheelScrollMotion.DistancePerDetent;
+            double expected = Math.Round(step * dpi) / dpi;
+            motion.Add(step, 0, 800, 0);
+            double previous = 0;
+            for (int frame = 1; frame <= 50; frame++)
+            {
+                double offset = motion.OffsetAt(frame / 160d);
+                Require(offset >= previous - 1e-7 && offset <= expected + 1e-7, "wheel moved backwards or overshot");
+                previous = offset;
+            }
+            Require(motion.Finished && Math.Abs(previous - expected) < 1e-7, "wheel did not stop on a physical pixel");
+            for (int i = 1; i <= 20; i++)
+            {
+                motion.Add(step / 20, previous, 800, i);
+                previous = motion.OffsetAt(i + 0.4);
+            }
+            Require(Math.Abs(previous - Math.Round(2 * step * dpi) / dpi) < 1e-7, "lost fractional wheel steps");
+            motion.Add(900, previous, 799.8, 22);
+            double atTurn = motion.OffsetAt(22.05);
+            motion.Add(-900, atTurn, 799.8, 22.05);
+            Require(Math.Abs(motion.OffsetAt(22.05) - atTurn) < 1e-7, "jump on wheel reversal");
+            Require(motion.OffsetAt(23) == 0 && motion.Finished, "wheel overshot beginning");
+            motion.Add(900, 0, 799.8, 24);
+            Require(motion.OffsetAt(25) == 799.8 && motion.Finished, "fractional bottom unreachable");
+        }
+    }
+
     private static void Main()
     {
+        CheckWheelMotion();
+        LocalMusicChecks.Run().GetAwaiter().GetResult();
         CheckLyricTiming();
         CheckCollectAsync(MusicSource.QQ).GetAwaiter().GetResult();
         CheckCollectAsync(MusicSource.Netease).GetAwaiter().GetResult();
@@ -113,6 +150,21 @@ internal static class QueueChecks
         player.ClearQueue();
         Require(player.Queue.Count == 0 && player.CurrentTrack == null && !player.IsPlaying &&
             player.PeekNextTrack() == null && player.GetNextTrack() == null, "Clear including repeat and preload");
+        player.Mode = PlayMode.Sequential;
+        int changes = 0;
+        player.QueueChanged += () => changes++;
+        Require(player.InsertMany([songs[0], songs[3], songs[0], other]) == 3 && player.CurrentTrack == songs[0],
+            "Bulk deduplication and first selection");
+        Require(player.InsertMany([songs[1], songs[2]], songs[0]) == 2 && player.Queue.SequenceEqual([..songs.Take(4), other]),
+            "Insert in source order");
+        Require(player.InsertMany([songs[4]], songs[6]) == 0 && changes == 2, "Reject stale anchor, one event per edit");
+        Require(player.RemoveQueuedTracks([songs[0], songs[1], other]) && player.CurrentTrack == songs[2]
+            && player.Queue.SequenceEqual([songs[2], songs[3]]) && changes == 3, "Advance past selected tracks once");
+        Require(player.RemoveQueuedTracks(player.Queue) && player.CurrentTrack == null && changes == 4, "Remove everything");
+        player.SetQueueAndSelect(songs, songs[4]);
+        player.RemoveQueuedTracks([songs[1], songs[2], songs[7]]);
+        Require(player.CurrentTrack == songs[4] && player.PeekNextTrack() == songs[5], "Keep playing across a batch edit");
+        Console.WriteLine("PASS bulk queue insertion, deduplication, stale anchor, removal, single notification");
         Console.WriteLine("PASS 100 shuffle cycles, prefetch, play next, history, source identity, sequential and single loop");
     }
 }

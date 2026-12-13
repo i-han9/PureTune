@@ -67,5 +67,13 @@ public sealed class LyricWordClock
         else CompositionTarget.Rendering -= Render;
     }
 
-    private void Render(object? sender, EventArgs e) => _target?.ShowPosition(Position);
+    private TimeSpan? _rendered;
+    private void Render(object? sender, EventArgs e)
+    {
+        // Layout and window position changes can trigger several callbacks for one presentation.
+        var stamp = ((RenderingEventArgs)e).RenderingTime;
+        if (_rendered == stamp) return;
+        _rendered = stamp;
+        _target?.ShowPosition(Position);
+    }
 }

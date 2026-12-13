@@ -19,46 +19,60 @@ public partial class MainWindow
         await OpenLocalMusicAsync();
     }
 
-    private async Task OpenLocalMusicAsync()
+    private Task OpenLocalMusicAsync()
     {
-        SetSidebarDrawerOpen(false);
-        PushNavAction(OpenLocalMusicAsync);
-        _activeViewKey = "local_music";
-        _currentSourcePlaylistId = 0;
-        UpdateNavIndicators();
-        ShowTrackView("本地音乐", "正在读取本地曲库...");
-        ReplaceCurrentTracks(_localMusicTracks);
+        var section = _settings.LocalMusicSection switch
+        {
+            nameof(LocalSection.Albums) => LocalSection.Albums,
+            nameof(LocalSection.Artists) => LocalSection.Artists,
+            _ => LocalSection.Songs
+        };
+        return OpenLocalPageAsync(new(section) { Offset = _localTabOffsets.GetValueOrDefault(section) });
+    }
+
+    private async Task RefreshLocalMusicViewAsync()
+    {
+        if (_activeViewKey != "local_music") return;
+        RememberLocalPage();
+        await OpenLocalPageAsync(_localPage, navigate: false);
+    }
+
+    private async void RemoveLocalMusic_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_importingLocalMusic || _activeViewKey != "local_music") return;
+        bool clear = sender == ClearLocalMusicBtn;
+        var song = sender == LocalRemoveAction ? _editSong : (sender as FrameworkElement)?.Tag as TrackItem;
+        AddToPlaylistPopup.IsOpen = false;
+        if (!clear && song?.IsLocal != true) return;
+        if (clear && MessageBox.Show(this, $"从本地曲库移除全部 {_localMusicTracks.Count} 首歌曲？\n磁盘文件和待播清单都会保留。",
+            "清空本地曲库", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+
+        await RemoveLocalSelectionAsync(clear ? null : [song!]);
+    }
+
+    private async Task RemoveLocalSelectionAsync(List<TrackItem>? selection)
+    {
+        bool clear = selection == null;
+        _importingLocalMusic = true;
+        AddLocalFolderBtn.IsEnabled = AddLocalFilesBtn.IsEnabled = ClearLocalMusicBtn.IsEnabled = false;
         try
         {
-            _localMusicTracks = (await _localMusicLibrary.LoadAsync()).ToList();
-            if (_activeViewKey != "local_music") return;
-            RefreshLocalMusicView();
+            var remaining = clear ? await _localMusicLibrary.ClearAsync()
+                                  : await _localMusicLibrary.RemoveManyAsync(selection!.Select(t => t.LocalFilePath));
+            _localMusicTracks = remaining.ToList();
+            LocalMusicImportStatus.Visibility = Visibility.Collapsed;
+            await RefreshLocalMusicViewAsync();
+            ShowToast(clear ? "曲库已清空，原文件已保留" : "已从本地曲库移除，原文件已保留");
         }
-        catch (Exception ex)
+        catch (Exception ex) { ShowToast($"移除失败：{ex.Message}"); }
+        finally
         {
-            if (_activeViewKey == "local_music")
-            {
-                ViewSubtitleText.Text = "读取曲库失败，可重新打开重试";
-                ShowToast($"读取本地音乐失败：{ex.Message}");
-            }
+            _importingLocalMusic = false;
+            AddLocalFolderBtn.IsEnabled = AddLocalFilesBtn.IsEnabled = true;
+            UpdateLocalMusicVisibility();
         }
-    }
-
-    private void RefreshLocalMusicView()
-    {
-        ViewSubtitleText.Text = $"共 {_localMusicTracks.Count} 首 · 文件保留在原位置";
-        ReplaceCurrentTracks(_localMusicTracks);
-        UpdateLocalMusicVisibility();
-    }
-
-    private void UpdateLocalMusicVisibility()
-    {
-        bool local = _activeViewKey == "local_music";
-        if (LocalMusicToolbar != null)
-            LocalMusicToolbar.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
-        if (LocalMusicEmptyState != null)
-            LocalMusicEmptyState.Visibility = local && _allTracksInView.Count == 0 && !_importingLocalMusic
-                ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void AddLocalFolder_Click(object sender, RoutedEventArgs e)
@@ -102,7 +116,7 @@ public partial class MainWindow
         {
             var result = await _localMusicLibrary.ImportAsync(paths, includeSubdirectories, cts.Token);
             _localMusicTracks = result.Tracks.ToList();
-            if (_activeViewKey == "local_music") RefreshLocalMusicView();
+            await RefreshLocalMusicViewAsync();
             var parts = new List<string> { $"已添加 {result.AddedCount} 首" };
             if (result.DuplicateCount > 0) parts.Add($"重复 {result.DuplicateCount} 首");
             if (result.SkippedCount > 0) parts.Add($"跳过 {result.SkippedCount} 项");
@@ -146,19 +160,5 @@ public partial class MainWindow
         bitmap.Render(visual);
         bitmap.Freeze();
         return _localMusicArtwork = bitmap;
-    }
-
-    private static async Task<List<LyricLine>> LoadLocalLyricsAsync(string audioPath, CancellationToken ct)
-    {
-        try
-        {
-            var lyricPath = Path.ChangeExtension(audioPath, ".lrc");
-            if (!File.Exists(lyricPath) || new FileInfo(lyricPath).Length > 2 * 1024 * 1024) return [];
-            return LrcParser.Parse(await File.ReadAllTextAsync(lyricPath, ct));
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (IOException) { return []; }
-        catch (UnauthorizedAccessException) { return []; }
-        catch (ArgumentException) { return []; }
     }
 }

@@ -617,18 +617,22 @@ public class AudioPlayerService : IDisposable
         return true;
     }
 
-    internal bool InsertInQueue(TrackItem track, TrackItem? after)
+    internal bool InsertInQueue(TrackItem track, TrackItem? after) => InsertMany([track], after) != 0;
+
+    internal int InsertMany(IEnumerable<TrackItem> tracks, TrackItem? after = null)
     {
-        if (_queue.Any(t => SameSong(t, track))) return false;
         int index = after == null ? _queue.Count : _queue.IndexOf(after) + 1;
-        if (after != null && index == 0) return false;
-        _queue.Insert(index, track);
+        if (after != null && index == 0) return 0;
+        var seen = _queue.Select(t => (t.Source, t.Id)).ToHashSet();
+        var added = tracks.Where(t => seen.Add((t.Source, t.Id))).ToList();
+        if (added.Count == 0) return 0;
+        _queue.InsertRange(index, added);
         if (_currentIndex < 0) _currentIndex = 0;
-        else if (index <= _currentIndex) ++_currentIndex;
-        if (after != null && SameSong(after, CurrentTrack)) _playNext = track;
+        else if (index <= _currentIndex) _currentIndex += added.Count;
+        if (after != null && SameSong(after, CurrentTrack)) _playNext = added[0];
         _shuffleUpcoming.Clear();
         QueueEdited();
-        return true;
+        return added.Count;
     }
 
     internal void ClearQueue()
@@ -642,23 +646,30 @@ public class AudioPlayerService : IDisposable
         QueueEdited();
     }
 
-    internal bool RemoveQueuedTrack(TrackItem track)
+    internal bool RemoveQueuedTrack(TrackItem track) => RemoveQueuedTracks([track]);
+
+    internal bool RemoveQueuedTracks(IEnumerable<TrackItem> tracks)
     {
-        int index = _queue.IndexOf(track);
-        if (index < 0) return false;
-        bool current = index == _currentIndex;
-        var successor = current && _queue.Count > 1 ? PeekNextTrack() : null;
-        if (current) StopImmediatelyForSwitch();
-        _queue.RemoveAt(index);
-        if (current)
+        var removed = tracks.ToHashSet();
+        removed.IntersectWith(_queue);
+        if (removed.Count == 0) return false;
+        if (_queue.All(removed.Contains)) { ClearQueue(); return true; }
+
+        var current = CurrentTrack;
+        if (current != null && removed.Contains(current))
         {
-            track.IsPlaying = false;
-            _currentIndex = successor == null ? -1 : _queue.IndexOf(successor);
-            if (_currentIndex < 0 && _queue.Count > 0) _currentIndex = index % _queue.Count;
+            var next = PeekNextTrack();
+            if (next == null || removed.Contains(next))
+                next = _queue.Skip(_currentIndex + 1).FirstOrDefault(t => !removed.Contains(t))
+                    ?? _queue.First(t => !removed.Contains(t));
+            StopImmediatelyForSwitch();
+            current = next;
         }
-        else if (index < _currentIndex) --_currentIndex;
-        if (SameSong(_playNext, track) || SameSong(_playNext, CurrentTrack)) _playNext = null;
-        _shuffleUpcoming.RemoveAll(t => SameSong(t, track) || SameSong(t, CurrentTrack));
+        foreach (var song in removed) song.IsPlaying = false;
+        _queue.RemoveAll(removed.Contains);
+        _currentIndex = current == null ? 0 : _queue.IndexOf(current);
+        if ((_playNext != null && removed.Contains(_playNext)) || SameSong(_playNext, CurrentTrack)) _playNext = null;
+        _shuffleUpcoming.RemoveAll(t => removed.Contains(t) || SameSong(t, CurrentTrack));
         _shuffleHistory.Clear();
         QueueEdited();
         return true;

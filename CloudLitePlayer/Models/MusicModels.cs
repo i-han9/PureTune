@@ -141,6 +141,8 @@ public class TrackItem : INotifyPropertyChanged
     /// <summary>本地歌曲的原文件绝对路径；导入只建立索引，不复制音频。</summary>
     public string LocalFilePath { get; set; } = string.Empty;
     public bool IsLocal => Source == MusicSource.Local;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public LocalTrackTags? LocalTags { get; set; }
     /// <summary>源站自己的标识（QQ 音乐是 songmid），网易云曲目留空。</summary>
     public string ExternalId { get; set; } = string.Empty;
     /// <summary>QQ 音乐音频文件标识（file.media_mid，常与 songmid 不同，取直链必须用它）；网易云曲目留空。</summary>
@@ -162,7 +164,7 @@ public class TrackItem : INotifyPropertyChanged
             if (_artistList is { Count: > 0 })
                 return _artistList;
             // Fallback for older cached tracks without ArtistList
-            var parts = Artists.Split([" / ", "/"], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var parts = IsLocal ? Services.LocalMusicCatalog.Artists(Artists) : Artists.Split([" / ", "/"], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             _artistList = parts.Select((name, i) => new ArtistRef
             {
                 Id = i == 0 ? PrimaryArtistId : 0,
@@ -177,10 +179,13 @@ public class TrackItem : INotifyPropertyChanged
 
     public long AlbumId { get; set; }
     public string Album { get; set; } = string.Empty;
+    private string? _localArtwork;
     private string _coverUrl = string.Empty;
     public string CoverUrl
     {
-        get => _coverUrl;
+        get => IsLocal && !string.IsNullOrWhiteSpace(LocalFilePath)
+            ? _localArtwork ??= Services.LocalArtwork.Register(LocalFilePath, Id)
+            : _coverUrl;
         set
         {
             if (_coverUrl != value)
@@ -215,6 +220,19 @@ public class TrackItem : INotifyPropertyChanged
     }
 
     public string VipBadge => Fee == 1 ? "VIP" : string.Empty;
+
+    private bool _isBatchChecked;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsBatchChecked
+    {
+        get => _isBatchChecked;
+        set
+        {
+            if (_isBatchChecked == value) return;
+            _isBatchChecked = value;
+            OnPropertyChanged();
+        }
+    }
 
     private bool _isPlaying;
     public bool IsPlaying

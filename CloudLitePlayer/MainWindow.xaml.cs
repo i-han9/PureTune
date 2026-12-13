@@ -212,6 +212,15 @@ public partial class MainWindow : Window
     {
         AsyncImage.CacheService = _imageCache;
         InitializeComponent();
+        // The queue samples the viewport in window coordinates. Move only its
+        // aperture, shadow and controls, using one shared transform for all three.
+        QueueGlassClip.Transform = QueueShadowBorder.RenderTransform = QueuePanelTranslate;
+        PinGlassBackdrop(SettingsBackdrop, SettingsCardTranslate);
+        PinGlassBackdrop(RoamBackdrop, RoamTravel);
+        // Register once. Changing a resource dictionary on mouse wake invalidates every lyric row.
+        var lyricHover = new SolidColorBrush(Color.FromArgb(0x14, 255, 255, 255));
+        BindingOperations.SetBinding(lyricHover, Brush.OpacityProperty, new Binding(nameof(Opacity)) { Source = ImmersiveTopBar });
+        LyricsItemsControl.Resources["LyricsRowHover"] = lyricHover;
         _wordClock = (LyricWordClock)Resources["WordClock"];
         _lyricWakeTimer.Tick += CheckLyricCue;
         _lyricReturnTimer.Tick += (_, _) => EndLyricBrowse(recenter: true);
@@ -228,6 +237,7 @@ public partial class MainWindow : Window
         {
             _queueRowsDirty = true;
             RefreshCoverQueue(queueChanged: true);
+            ScheduleQueueWarmup();
         };
         _taskbarPreview = new TaskbarPreviewService(this,
             () => PrevBtn_Click(this, new RoutedEventArgs()),
@@ -240,6 +250,10 @@ public partial class MainWindow : Window
         FavPlaylistsList.ItemsSource = _favPlaylists;
         FavAlbumsList.ItemsSource = _collectedAlbums;
         InitializeSidebarLens();
+        EnableThumbTracking(LocalCards);
+        EnableThumbTracking(TracksListBox);
+        TracksListBox.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(PrefetchTrackRows), true);
+        QueueBtn.MouseEnter += (_, _) => PrepareQueueView();
         EnableRowOrdering(TracksListBox);
         EnableRowOrdering(QueueListBox);
         EnableRowOrdering(CoverQueueList);
@@ -442,6 +456,8 @@ public partial class MainWindow : Window
         _settings.UltraLowMemoryMode = false;
         _settings.EnableAmbientMotion = true;
         ChkLyricBlur.IsChecked = _settings.EnableLyricBlur;
+        ChkAutoMatchLocalLyrics.IsChecked = _settings.AutoMatchLocalLyrics;
+            ChkConfirmRoam.IsChecked = !_settings.SkipRoamConfirmation;
         ChkEstimateLyricSweep.IsChecked = _settings.EstimateLyricSweep;
         SyncLyricBlurStrength();
         SyncLyricTimingControls();
@@ -1351,6 +1367,8 @@ public partial class MainWindow : Window
 
     private void PushNavAction(Func<Task> action)
     {
+        EndBatchForNavigation();
+        if (!_isNavigatingBack) RememberLocalPage();
         if (!_isNavigatingBack && _currentNavAction != null)
         {
             _navHistory.Push(_currentNavAction);
@@ -1466,7 +1484,7 @@ public partial class MainWindow : Window
         {
             _settings.IsSidebarCollapsed = collapsed;
             if (!_initializingSettings)
-                AppSettingsService.Save(_settings);
+                AppSettingsService.SaveAsync(_settings);
         }
 
         if (collapsed) SearchSuggestPopup.IsOpen = false;
@@ -1490,6 +1508,7 @@ public partial class MainWindow : Window
             _isSidebarAnimating = false;
             if (SidebarContainer != null)
             {
+                SidebarContainer.BeginAnimation(OpacityProperty, null);
                 SidebarContainer.BeginAnimation(WidthProperty, null);
                 SidebarContainer.CacheMode = null;
                 SidebarContainer.Width = collapsed ? WCollapsed : WExpanded;
@@ -1511,12 +1530,12 @@ public partial class MainWindow : Window
             {
                 CollapsedRailContainer.BeginAnimation(OpacityProperty, null);
                 CollapsedRailContainer.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
+                CollapsedRailContainer.IsHitTestVisible = collapsed;
                 CollapsedRailContainer.Opacity = 1;
             }
-            SetLiveVisualBrushActive(NormalizedGlassIntensity == "High");
+            SetSidebarLiveGlassActive(NormalizedGlassIntensity == "High");
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
             {
-                SyncSidebarClipRects();
                 UpdateGlassBackdropRects();
             });
             return;
@@ -1528,32 +1547,39 @@ public partial class MainWindow : Window
         bool reversing = _isSidebarAnimating;
         _isSidebarAnimating = true;
 
-        // 180ms 真实宽度动画期间暂停全部实时 VisualBrush + BlurEffect 重绘（底层静态模糊快照承接），杜绝掉帧
-        SetLiveVisualBrushActive(false);
-
+        // Preserve the current mix when a second click reverses the transition.
+        double railFrom = CollapsedRailContainer.IsVisible ? CollapsedRailContainer.Opacity : 0;
+        double fullFrom = SidebarContainer.IsVisible ? SidebarContainer.Opacity : 0;
+        SetSidebarLiveGlassActive(false);
         SidebarContainer.BeginAnimation(WidthProperty, null);
         SidebarLayoutSpacer.BeginAnimation(WidthProperty, null);
-        SidebarContent?.BeginAnimation(OpacityProperty, null);
-        CollapsedRailContainer.BeginAnimation(OpacityProperty, null);
-
-        // 展开第 1 帧 & 收起全程：立即隐藏窄栏、显示完整侧栏（外层 ClipToBounds + 内部锁定 246px 左对齐，零窄栏边框残留）
-        CollapsedRailContainer.Visibility = Visibility.Collapsed;
-        SidebarContainer.Visibility = Visibility.Visible;
-        SidebarContainer.Opacity = 1;
+        SidebarContainer.Visibility = CollapsedRailContainer.Visibility = Visibility.Visible;
         SidebarContainer.CacheMode = null;
-        if (SidebarContent != null)
+        SidebarContent.IsHitTestVisible = !collapsed;
+        CollapsedRailContainer.IsHitTestVisible = collapsed;
+        // Only the width changes continuously. Both sets of icons stay at their native
+        // coordinates and cross-fade before the outgoing layout is removed.
+        void Blend(UIElement layer, double from, double to)
         {
-            SidebarContent.Opacity = 1;
-            SidebarContent.IsHitTestVisible = !collapsed;
+            layer.BeginAnimation(OpacityProperty, null);
+            layer.Opacity = from;
+            var mix = new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(dur.TotalMilliseconds * 0.43))
+            {
+                EasingFunction = ease,
+                BeginTime = TimeSpan.FromMilliseconds(dur.TotalMilliseconds * (collapsed ? 0.50 : 0.05))
+            };
+            layer.BeginAnimation(OpacityProperty, mix);
         }
+        Blend(CollapsedRailContainer, railFrom, collapsed ? 1 : 0);
+        Blend(SidebarContainer, fullFrom, collapsed ? 0 : 1);
 
         double startSidebarW = collapsed || reversing
             ? (SidebarContainer.ActualWidth > 1 ? SidebarContainer.ActualWidth : WExpanded)
             : WCollapsed;
         double targetSidebarW = collapsed ? WCollapsed : WExpanded;
-        double startSpacerW = collapsed || reversing
-            ? (SidebarLayoutSpacer.ActualWidth > 0 ? SidebarLayoutSpacer.ActualWidth : Delta)
-            : 0.0;
+        double startSpacerW = reversing
+            ? Math.Clamp(SidebarLayoutSpacer.ActualWidth, 0, Delta)
+            : collapsed ? Delta : 0.0;
         double targetSpacerW = collapsed ? 0.0 : Delta;
 
         SidebarContainer.Width = startSidebarW;
@@ -1561,8 +1587,11 @@ public partial class MainWindow : Window
 
         var sidebarWidthAnim = new DoubleAnimation(startSidebarW, targetSidebarW, dur) { EasingFunction = ease };
         var spacerWidthAnim = new DoubleAnimation(startSpacerW, targetSpacerW, dur) { EasingFunction = ease };
-        Timeline.SetDesiredFrameRate(sidebarWidthAnim, fps);
-        Timeline.SetDesiredFrameRate(spacerWidthAnim, fps);
+        if (_settings.TargetFps > 0)
+        {
+            Timeline.SetDesiredFrameRate(sidebarWidthAnim, fps);
+            Timeline.SetDesiredFrameRate(spacerWidthAnim, fps);
+        }
 
         sidebarWidthAnim.Completed += (_, _) =>
         {
@@ -1572,23 +1601,19 @@ public partial class MainWindow : Window
             SidebarContainer.Width = targetSidebarW;
             SidebarLayoutSpacer.BeginAnimation(WidthProperty, null);
             SidebarLayoutSpacer.Width = targetSpacerW;
-
-            if (collapsed)
-            {
-                // 收起动画结束瞬间：原子切回折叠窄栏并隐藏完整侧栏
-                CollapsedRailContainer.Opacity = 1;
-                CollapsedRailContainer.Visibility = Visibility.Visible;
-                SidebarContainer.Visibility = Visibility.Collapsed;
-            }
-            else
-            {
-                CollapsedRailContainer.Visibility = Visibility.Collapsed;
-                SidebarContainer.Visibility = Visibility.Visible;
-            }
-
-            // 动画结束瞬间立即恢复（仅 High 档）实时 VisualBrush 并刷新一次 Viewbox 坐标
-            SetLiveVisualBrushActive(NormalizedGlassIntensity == "High");
-            SyncSidebarClipRects();
+            SidebarContainer.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+            CollapsedRailContainer.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
+            SidebarContainer.BeginAnimation(OpacityProperty, null);
+            CollapsedRailContainer.BeginAnimation(OpacityProperty, null);
+            SidebarContainer.Opacity = CollapsedRailContainer.Opacity = 1;
+            if (BrowsingLocalCards)
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+                {
+                    if (!_isSidebarAnimating && BrowsingLocalCards)
+                        LayOutLocalCards(PlaylistFilterBox.Text, resizing: true);
+                });
+            QueueSidebarLens();
+            SetSidebarLiveGlassActive(NormalizedGlassIntensity == "High");
             UpdateGlassBackdropRects();
         };
 
@@ -1596,11 +1621,12 @@ public partial class MainWindow : Window
         SidebarLayoutSpacer.BeginAnimation(WidthProperty, spacerWidthAnim);
     }
 
-    private void SyncSidebarClipRects()
+    private void SidebarGlassClipHost_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (UnifiedSidebar == null || _isSidebarAnimating) return;
-        if (SidebarGlassClipHost != null && SidebarGlassClip != null)
-            SidebarGlassClip.Rect = new Rect(0, 0, Math.Max(0, SidebarGlassClipHost.ActualWidth), Math.Max(0, SidebarGlassClipHost.ActualHeight));
+        // Keep the tint and rim clipped to the arranged size on every animation
+        // frame, even while the more expensive glass viewbox work is deferred.
+        if (sender is UIElement { Clip: RectangleGeometry clip })
+            clip.Rect = new Rect(e.NewSize);
     }
 
     private void SidebarToggleBtn_Click(object sender, RoutedEventArgs e)
@@ -1808,11 +1834,93 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool _startingRoam;
+    private IInputElement? _roamReturnFocus;
+
+    private void ShowRoamPrompt()
+    {
+        if (RoamPrompt.IsVisible) return;
+        StopWheelScrolling();
+        SearchSuggestPopup.IsOpen = false;
+        _roamReturnFocus = Keyboard.FocusedElement;
+        RoamRemember.IsChecked = false;
+        RoamPrompt.Visibility = Visibility.Visible;
+        if (NormalizedGlassIntensity != "Off")
+        {
+            RoamAmbient.Visual = ShellAmbientHost;
+            RoamScene.Visual = MainViewportLayer;
+        }
+        RoamCancel.Focus();
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (!RoamPrompt.IsVisible) return;
+            SyncDialogGlass();
+            if (!SystemParameters.ClientAreaAnimation) return;
+            var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(185)) { EasingFunction = SharedEaseOutCubic, FillBehavior = FillBehavior.Stop };
+            RoamPrompt.BeginAnimation(OpacityProperty, fade);
+            RoamTravel.BeginAnimation(TranslateTransform.YProperty,
+                new DoubleAnimation(10, 0, TimeSpan.FromMilliseconds(245)) { EasingFunction = SharedEaseOutQuart, FillBehavior = FillBehavior.Stop });
+        });
+    }
+
+    private void CloseRoamPrompt()
+    {
+        RoamPrompt.Visibility = Visibility.Collapsed;
+        RoamPrompt.BeginAnimation(OpacityProperty, null);
+        RoamTravel.BeginAnimation(TranslateTransform.YProperty, null);
+        RoamAmbient.Visual = RoamScene.Visual = null;
+        if (_roamReturnFocus is UIElement { IsVisible: true } previous) previous.Focus();
+        _roamReturnFocus = null;
+    }
+
+    private void RoamBackdrop_Down(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource == RoamPrompt) { CloseRoamPrompt(); e.Handled = true; }
+    }
+
+    private void ConfirmRoam_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializingSettings) return;
+        _settings.SkipRoamConfirmation = ChkConfirmRoam.IsChecked != true;
+        AppSettingsService.SaveAsync(_settings);
+    }
+
+    private void RoamCancel_Click(object sender, RoutedEventArgs e) => CloseRoamPrompt();
+
+    private void RoamRemember_Click(object sender, MouseButtonEventArgs e)
+    {
+        RoamRemember.IsChecked = RoamRemember.IsChecked != true;
+        e.Handled = true;
+    }
+
+    private async void RoamAccept_Click(object sender, RoutedEventArgs e)
+    {
+        if (!RoamPrompt.IsVisible || _startingRoam) return;
+        if (RoamRemember.IsChecked == true)
+        {
+            ChkConfirmRoam.IsChecked = false;
+        }
+        CloseRoamPrompt();
+        await BeginSidebarRoamAsync();
+    }
+
     private async void NavRoam_Click(object sender, RoutedEventArgs e)
     {
+        if (_startingRoam || RoamPrompt.IsVisible) return;
+        if (!_settings.SkipRoamConfirmation && !(_isRoamingMode && _player.CurrentTrack != null))
+        {
+            ShowRoamPrompt();
+            return;
+        }
+        await BeginSidebarRoamAsync();
+    }
+
+    private async Task BeginSidebarRoamAsync()
+    {
+        _startingRoam = true;
         MoveSidebarLens(_isSidebarCollapsed ? CompactRoamBtn : NavRoamBtn);
         try { await StartSidebarRoamAsync(); }
-        finally { QueueSidebarLens(); }
+        finally { _startingRoam = false; QueueSidebarLens(); }
     }
 
     private async Task StartSidebarRoamAsync()
@@ -2315,7 +2423,11 @@ public partial class MainWindow : Window
         e.Handled = true;
         if (sender is FrameworkElement fe && fe.Tag is ArtistRef artist)
         {
-            if (artist.IsLocal) return;
+            if (artist.IsLocal)
+            {
+                await OpenLocalPageAsync(new(LocalSection.Artists, LocalMusicCatalog.Key(artist.Name)));
+                return;
+            }
             if (!string.IsNullOrEmpty(artist.ExternalId))
                 await OpenQQArtistProfileAsync(artist.ExternalId, artist.Name);
             else
@@ -2328,9 +2440,13 @@ public partial class MainWindow : Window
         e.Handled = true;
         if (sender is System.Windows.Documents.Hyperlink { Tag: ArtistRef artist })
         {
-            if (artist.IsLocal) return;
             if (_isLyricsViewOpen)
                 CloseLyricsView_Click(this, new RoutedEventArgs());
+            if (artist.IsLocal)
+            {
+                await OpenLocalPageAsync(new(LocalSection.Artists, LocalMusicCatalog.Key(artist.Name)));
+                return;
+            }
 
             if (!string.IsNullOrEmpty(artist.ExternalId))
                 await OpenQQArtistProfileAsync(artist.ExternalId, artist.Name);
@@ -2361,7 +2477,11 @@ public partial class MainWindow : Window
 
     private async Task OpenAlbumFromTrackAsync(TrackItem track)
     {
-        if (track.IsLocal) return;
+        if (track.IsLocal)
+        {
+            await OpenLocalPageAsync(new(LocalSection.Albums, albumTrackId: track.Id));
+            return;
+        }
         if (string.IsNullOrWhiteSpace(track.Album))
             return;
 
@@ -2447,7 +2567,11 @@ public partial class MainWindow : Window
 
     private async Task OpenArtistProfileAsync(TrackItem track)
     {
-        if (track.IsLocal) return;
+        if (track.IsLocal)
+        {
+            await OpenLocalPageAsync(new(LocalSection.Artists, LocalMusicCatalog.Key(LocalMusicCatalog.Artists(track.Artists)[0])));
+            return;
+        }
         var artistName = string.IsNullOrWhiteSpace(track.PrimaryArtistName)
             ? track.Artists.Split(" / ")[0].Trim()
             : track.PrimaryArtistName;
@@ -3065,6 +3189,7 @@ public partial class MainWindow : Window
             SuggestKeywordsList.ItemsSource = res.Keywords;
             SuggestArtistsList.ItemsSource = res.Artists;
             SuggestSongsList.ItemsSource = res.Songs;
+            MultiSuggestions.Visibility = SuggestSongsList.HasItems ? Visibility.Visible : Visibility.Collapsed;
 
             bool wasOpen = SearchSuggestPopup.IsOpen;
             SearchSuggestPopup.IsOpen = true;
@@ -3992,6 +4117,7 @@ public partial class MainWindow : Window
         PlaylistFilterBox.Text = string.Empty;
         _suppressFilterRebuild = false;
 
+        ++_heroRequest;
         if (!string.IsNullOrWhiteSpace(heroCoverUrl))
         {
             HeroCoverBorder.Visibility = Visibility.Visible;
@@ -4006,7 +4132,7 @@ public partial class MainWindow : Window
         }
 
         ShowTrackViewResetSkeleton();
-        AnimateContentSwitch();
+        if (_activeViewKey != "local_music") AnimateContentSwitch();
     }
 
     private void ShowTrackViewResetSkeleton()
@@ -4022,9 +4148,12 @@ public partial class MainWindow : Window
         MainContentContainer.BeginAnimation(OpacityProperty, new DoubleAnimation(0.76, 1.0, TimeSpan.FromMilliseconds(200)) { EasingFunction = SharedEaseOutQuart });
     }
 
+    private int _heroRequest;
     private async Task LoadHeroCoverAsync(string url)
     {
-        var bmp = await _imageCache.GetImageAsync(url, 220);
+        int version = ++_heroRequest;
+        var bmp = await _imageCache.GetImageAsync(url, 320);
+            if (version != _heroRequest) return;
         if (bmp != null)
         {
             HeroCoverImage.Source = bmp;
@@ -4034,6 +4163,7 @@ public partial class MainWindow : Window
             try
             {
                 var palette = await Task.Run(() => ColorExtractor.Extract(bmp));
+                if (version != _heroRequest) return;
                 if (PlaylistHeaderAmbientStop != null)
                 {
                     var c = palette.Accent;
@@ -4061,11 +4191,12 @@ public partial class MainWindow : Window
         ApplyPlaylistFilter(PlaylistFilterBox.Text);
         ResetTracksScrollToTop();
         EndTrackListSkeleton(animateReveal: animateReveal);
-        // Prefetch first screen's 12 thumbnails in parallel for instant visual pop-in
+        // Match the actual row cache key. Card grids load their own 320px artwork.
+        if (BrowsingLocalCards) return;
         foreach (var t in tracks.Take(12))
         {
             if (!string.IsNullOrEmpty(t.CoverUrl))
-                _ = _imageCache.GetImageAsync(t.CoverUrl, 64);
+                _ = _imageCache.GetImageAsync(t.CoverUrl, 72);
         }
     }
 
@@ -4140,6 +4271,7 @@ public partial class MainWindow : Window
     private void ApplyPlaylistFilter(string? keyword)
     {
         var kw = keyword?.Trim();
+        if (BrowsingLocalCards) LayOutLocalCards(kw);
         // 统一为当前歌单/专辑/云盘/搜索结果按从顶到底 1, 2, 3... 编号（搜歌单内过滤时仍保留原歌单编号）
         for (int i = 0; i < _allTracksInView.Count; i++)
             _allTracksInView[i].Index = i + 1;
@@ -4163,6 +4295,8 @@ public partial class MainWindow : Window
             }
         }
 
+        _prefetchPage = -1;
+        _prefetchEpoch++;
         _currentTracks = visible;
         // 一次 Reset，而不是 Clear+Add 上千次
         TracksListBox.ItemsSource = visible;
@@ -4174,6 +4308,7 @@ public partial class MainWindow : Window
 
     private async void TracksListBox_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
+        if (_batchHost == TracksListBox) return;
         if (TracksListBox.SelectedItem is TrackItem track)
         {
             _isRoamingMode = false;
@@ -4705,7 +4840,7 @@ public partial class MainWindow : Window
                 lock (_queueSaveLock)
                 {
                     if (generation == Interlocked.Read(ref _queueSaveGeneration))
-                        AppSettingsService.SaveLastQueue(srcName, snapshot, activeTrackId);
+                        AppSettingsService.SaveLastQueue(srcName, snapshot);
                 }
             });
         }
@@ -5341,7 +5476,7 @@ public partial class MainWindow : Window
         int generation = ++_artworkGeneration;
         _lyricsCoverUrl = null;
         // Fast path 1: 0ms switch if 400px cover is already in RAM
-        var bmp = track.IsLocal ? GetLocalMusicArtwork() : _imageCache.TryGetCached(track.CoverUrl, 400);
+        System.Windows.Media.Imaging.BitmapSource? bmp = _imageCache.TryGetCached(track.CoverUrl, 400);
         if (bmp == null)
         {
             // Fast path 2: Immediately show already-loaded 64px list thumbnail on mini bar;
@@ -5355,6 +5490,7 @@ public partial class MainWindow : Window
                     BigCoverImage.Source = thumb;
             }
             bmp = await _imageCache.GetImageAsync(track.CoverUrl, 400, ct);
+            if (track.IsLocal && bmp == null) bmp = GetLocalMusicArtwork();
         }
         if (ct.IsCancellationRequested || generation != _artworkGeneration)
             return;
@@ -5571,7 +5707,8 @@ public partial class MainWindow : Window
         if (_lyrics.Count == 0)
         {
             LyricsItemsControl.ItemsSource = null;
-            NoLyricsText.Text = "暂无歌词";
+            NoLyricsText.Text = _localLyricsTrack == null ? "暂无歌词" :
+                _localLookup != null && _localLyricsSource.Length == 0 ? "正在匹配歌词…" : "暂无歌词，点击上方「匹配歌词」选择版本";
             NoLyricsText.Visibility = Visibility.Visible;
         }
         else
@@ -5621,13 +5758,21 @@ public partial class MainWindow : Window
 
     private async Task LoadLyricsAsync(TrackItem track, CancellationToken ct)
     {
-        var lines = track.IsLocal
-            ? await LoadLocalLyricsAsync(track.LocalFilePath, ct)
-            : track.Source == MusicSource.QQ
-                ? await _qq.GetLyricsAsync(track.ExternalId, track.Id < 0 ? -track.Id : 0, ct)
-                : await _api.GetLyricsAsync(track.Id, ct);
+        if (track.IsLocal)
+        {
+            // Never keep the play/next command busy while searching for a lyric version.
+            _ = MatchLocalLyricsAsync(track, ct);
+            return;
+        }
+        var lines = track.Source == MusicSource.QQ
+            ? await _qq.GetLyricsAsync(track.ExternalId, track.Id < 0 ? -track.Id : 0, ct)
+            : await _api.GetLyricsAsync(track.Id, ct);
         if (ct.IsCancellationRequested || LyricTimingKey(track) != _lyricTimingTrackKey) return;
+        ApplyTrackLyrics(track, lines);
+    }
 
+    private void ApplyTrackLyrics(TrackItem track, List<LyricLine> lines)
+    {
         _lyricsReleased = false;
         foreach (var line in lines)
         {
@@ -5714,6 +5859,7 @@ public partial class MainWindow : Window
         if (_isDraggingSlider && Mouse.Captured is UIElement captured)
             captured.ReleaseMouseCapture();
         _lyricTimingTrackKey = timingKey;
+        SetLocalLyricsTarget(track);
         LyricTimingSource.Text = "正在获取歌词…";
         CancelLyricCue();
         _wordClock.Stop();
@@ -5814,7 +5960,7 @@ public partial class MainWindow : Window
         if (_player.IsPlaying && _pendingResumeTrack == null && pos.TotalSeconds >= 1.0)
         {
             long nowMs = Environment.TickCount64;
-            if (nowMs - _lastProgressSaveTickMs >= 5000)
+            if (!_inSizeMove && nowMs - _lastProgressSaveTickMs >= 5000)
             {
                 _lastProgressSaveTickMs = nowMs;
                 SaveLastPlaybackState(saveToDisk: true);
@@ -5852,7 +5998,7 @@ public partial class MainWindow : Window
         {
             _lastProgressSecond = sec;
             var curStr = FormatTime(pos);
-            CurrentTimeText.Text = curStr;
+            if (!_isLyricsViewOpen || MainShellGrid.IsVisible) CurrentTimeText.Text = curStr;
             if (_isLyricsViewOpen)
                 BigCurrentTimeText.Text = curStr;
         }
@@ -5868,7 +6014,7 @@ public partial class MainWindow : Window
 
     private void UpdateProgressBarVisuals(double ratio, bool animate = false)
     {
-        MiniProgressFill?.SetRatio(ratio, animate);
+        if (!_isLyricsViewOpen || MainShellGrid.IsVisible) MiniProgressFill?.SetRatio(ratio, animate);
         if (_isLyricsViewOpen) BigProgressFill?.SetRatio(ratio, animate);
     }
 
@@ -6057,6 +6203,7 @@ public partial class MainWindow : Window
     private void OpenLyricsView_Click(object sender, RoutedEventArgs e)
     {
         if (_isLyricsViewOpen) return;
+        EndBatchForNavigation();
         _isLyricsViewOpen = true;
         int animGen = ++_openLyricsAnimGen;
         _ = UpgradeLyricsCoverAsync();
@@ -6101,7 +6248,7 @@ public partial class MainWindow : Window
             if (_settings.EnableAmbientMotion && !_settings.UltraLowMemoryMode && Resources["AmbientGlowStoryboard"] is Storyboard sb)
             {
                 sb.Begin(this, true);
-                if (_coverAnimationsSuspended) sb.Pause(this);
+                if (_coverAnimationsSuspended || _resizingWindow) sb.Pause(this);
                 _ambientPaused = false;
             }
             StartCoverRhythm();
@@ -6254,14 +6401,19 @@ public partial class MainWindow : Window
     {
         if (!_isLyricsViewOpen) return;
         LyricTimingPopup.IsOpen = false;
+        LyricsMatchPopup.IsOpen = false;
         ExitLyricsFullscreen();
         CancelLyricCue();
+        EndBatchForNavigation();
         _isLyricsViewOpen = false;
         _wordClock.Stop();
         EndLyricBrowse(recenter: false);
         SetCoverQueue(false, animate: false);
         if (!_isInLowPowerBackground)
             MainShellGrid.Visibility = Visibility.Visible;
+        CurrentTimeText.Text = BigCurrentTimeText.Text;
+        MiniProgressFill?.SetRatio(_currentProgressRatio);
+        ScheduleQueueWarmup();
         if (_isCoverFocusMode)
             SetCoverFocusMode(false, animate: false);
         UpdateNavIndicators();
@@ -6613,7 +6765,7 @@ public partial class MainWindow : Window
         var mode = _player.CyclePlayMode();
         UpdatePlayModeVisual();
         _settings.LastPlayMode = (int)mode;
-        AppSettingsService.Save(_settings);
+        AppSettingsService.SaveAsync(_settings);
 
         if (mode == PlayMode.Heartbeat)
         {
@@ -7236,7 +7388,7 @@ public partial class MainWindow : Window
             _volumeSaveTimer.Tick += (_, _) =>
             {
                 _volumeSaveTimer.Stop();
-                AppSettingsService.Save(_settings);
+                AppSettingsService.SaveAsync(_settings);
             };
         }
         _volumeSaveTimer.Stop();
@@ -7308,7 +7460,7 @@ public partial class MainWindow : Window
         _volumeSaveTimer?.Stop();
         _settings.Volume = Math.Clamp(_player.Volume, 0.0, 1.0);
         _settings.IsMuted = _player.IsMuted;
-        AppSettingsService.Save(_settings);
+        AppSettingsService.SaveAsync(_settings);
     }
 
     private void UpdateMuteGlyph()
@@ -7475,6 +7627,78 @@ public partial class MainWindow : Window
         Close();
     }
 
+    // During an interactive caption drag WPF normally disables and re-enables its
+    // render target on every move. At 160 Hz that handshake costs nearly one frame.
+    // Only the pre-change notification for a same-monitor translation goes directly
+    // to Windows. WPF still receives WM_WINDOWPOSCHANGED, WM_MOVE and all resizes.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPlacementChange
+    {
+        public IntPtr Window, InsertAfter;
+        public int X, Y, Width, Height;
+        public uint Flags;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "DefWindowProcW", ExactSpelling = true)]
+    private static extern IntPtr DefaultWindowProc(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp);
+
+    private bool _movingWindow;
+    private bool _moveFramesActive;
+    private long _lastMoveStamp;
+    private TimeSpan? _lastMoveFrame;
+
+    private void MarkShellMovement()
+    {
+        // While dragging, a mostly static shell can alternate between presenting
+        // and idle even on a high-refresh display. Keep one small drawing active.
+        // Never re-render the page, invalidate a glass source, or change opacity.
+        if (_isLyricsViewOpen || _settings.TargetFps != 0 || _monitorRefreshHz <= 60 ||
+            !MiniProgressFill.IsVisible || _isReallyExiting) return;
+        _lastMoveStamp = Stopwatch.GetTimestamp();
+        if (_moveFramesActive) return;
+        _moveFramesActive = true;
+        CompositionTarget.Rendering += OnShellMoveFrame;
+    }
+
+    private void OnShellMoveFrame(object? sender, EventArgs e)
+    {
+        if (!_movingWindow || _isInLowPowerBackground || _isLyricsViewOpen || !MiniProgressFill.IsVisible ||
+            Stopwatch.GetElapsedTime(_lastMoveStamp).TotalMilliseconds > 120)
+        {
+            StopShellMoveFrames();
+            return;
+        }
+        if (e is not RenderingEventArgs frame || frame.RenderingTime == _lastMoveFrame) return;
+        _lastMoveFrame = frame.RenderingTime;
+        MiniProgressFill.InvalidateVisual();
+    }
+
+    private void StopShellMoveFrames()
+    {
+        if (!_moveFramesActive) return;
+        CompositionTarget.Rendering -= OnShellMoveFrame;
+        _moveFramesActive = false;
+        _lastMoveFrame = null;
+    }
+    private bool _resizingWindow;
+
+    private static bool IsSameMonitorMove(IntPtr hwnd, IntPtr data)
+    {
+        const uint NoSize = 0x01, NoMove = 0x02, NoZOrder = 0x04, NoActivate = 0x10;
+        const uint FrameChanged = 0x20, Show = 0x40, Hide = 0x80, StateChanged = 0x8000;
+        if (data == IntPtr.Zero) return false;
+        var pos = Marshal.PtrToStructure<WindowPlacementChange>(data);
+        if (pos.Window != hwnd || (pos.Flags & (NoZOrder | NoActivate)) != (NoZOrder | NoActivate) ||
+            (pos.Flags & (NoMove | FrameChanged | Show | Hide | StateChanged)) != 0 ||
+            !GetWindowRect(hwnd, out var rect)) return false;
+        int width = rect.Right - rect.Left, height = rect.Bottom - rect.Top;
+        // WM_MOVING can pass the original dimensions without setting SWP_NOSIZE.
+        if ((pos.Flags & NoSize) == 0 && (pos.Width != width || pos.Height != height)) return false;
+        var destination = new RECT { Left = pos.X, Top = pos.Y, Right = pos.X + width, Bottom = pos.Y + height };
+        var monitor = MonitorFromRect(ref rect, 0);
+        return monitor != IntPtr.Zero && monitor == MonitorFromRect(ref destination, 0);
+    }
+
     private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (_showInstanceMsg != 0 && (uint)msg == _showInstanceMsg)
@@ -7498,6 +7722,9 @@ public partial class MainWindow : Window
         const int WM_SYSCOMMAND = 0x0112;
         const int SC_MAXIMIZE = 0xF030;
         const int SC_RESTORE = 0xF120;
+        const int WM_WINDOWPOSCHANGING = 0x0046;
+        const int WM_MOVING = 0x0216;
+        const int WM_SIZING = 0x0214;
         const int WM_ENTERSIZEMOVE = 0x0231;
         const int WM_EXITSIZEMOVE = 0x0232;
 
@@ -7540,6 +7767,15 @@ public partial class MainWindow : Window
             }
         }
 
+        if (msg == WM_WINDOWPOSCHANGING && _movingWindow &&
+            !_isInLowPowerBackground && !IsLyricsFullscreen && WindowState == WindowState.Normal &&
+            IsSameMonitorMove(hwnd, lParam))
+        {
+            MarkShellMovement();
+            handled = true;
+            return DefaultWindowProc(hwnd, msg, wParam, lParam);
+        }
+
         if (msg == WM_ENTERSIZEMOVE)
         {
             // 若在铺满状态下开始手动拖边缘/拖标题栏，自动退出铺满标记以便随时自由调整大小
@@ -7557,10 +7793,47 @@ public partial class MainWindow : Window
             // Moving the native window does not invalidate lyric layout. Let
             // the compositor finish the current line transition while dragging.
             _inSizeMove = true;
+            _movingWindow = _resizingWindow = false;
+            if (_isLyricsViewOpen)
+            {
+                // Keep transport, word timing and line follow live. Hold decorative
+                // layers at their current values during the native move/resize loop.
+                _idleHideTimer.Stop();
+                SetImmersiveCursorHidden(false);
+            }
+        }
+        else if (msg == WM_MOVING && _inSizeMove && !_resizingWindow)
+        {
+            _movingWindow = true;
+        }
+        else if (msg == WM_SIZING && _inSizeMove && !_resizingWindow)
+        {
+            StopShellMoveFrames();
+            _movingWindow = false;
+            _resizingWindow = true;
+            if (_isLyricsViewOpen)
+            {
+                _rhythmTimer?.Stop();
+                if (!_ambientPaused && Resources["AmbientGlowStoryboard"] is Storyboard motion)
+                    motion.Pause(this);
+            }
         }
         else if (msg == WM_EXITSIZEMOVE)
         {
-            _inSizeMove = false;
+            StopShellMoveFrames();
+            bool wasResizing = _resizingWindow;
+            _inSizeMove = _movingWindow = _resizingWindow = false;
+            if (wasResizing && _isLyricsViewOpen && !_isInLowPowerBackground && !_coverAnimationsSuspended)
+            {
+                if (_isCoverRhythmHooked)
+                {
+                    _lastRhythmFrame = null;
+                    _rhythmTimer?.Start();
+                }
+                if (!_ambientPaused && _settings.EnableAmbientMotion && !_settings.UltraLowMemoryMode &&
+                    Resources["AmbientGlowStoryboard"] is Storyboard motion)
+                    motion.Resume(this);
+            }
             RefreshCurrentMonitorHz();
             SyncImmersiveAutoHideTimer();
         }
@@ -7584,7 +7857,7 @@ public partial class MainWindow : Window
             return;
 
         _ambientPaused = false;
-        if (!_coverAnimationsSuspended && _isLyricsViewOpen && _settings.EnableAmbientMotion && !_settings.UltraLowMemoryMode &&
+        if (!_resizingWindow && !_coverAnimationsSuspended && _isLyricsViewOpen && _settings.EnableAmbientMotion && !_settings.UltraLowMemoryMode &&
             Resources["AmbientGlowStoryboard"] is Storyboard sb)
         {
             sb.Resume(this);
@@ -7620,7 +7893,7 @@ public partial class MainWindow : Window
 
     private void CheckFullscreenOcclusion()
     {
-        if (!IsLoaded || _isInLowPowerBackground || _isReallyExiting)
+        if (!IsLoaded || _inSizeMove || _isInLowPowerBackground || _isReallyExiting)
             return;
 
         ObserveForegroundCover(IsActive ? IntPtr.Zero : GetCoveringWindow());
@@ -7643,13 +7916,13 @@ public partial class MainWindow : Window
 
         if (sustained)
             _rhythmTimer?.Stop();
-        else if (_isCoverRhythmHooked && _isLyricsViewOpen)
+        else if (_isCoverRhythmHooked && _isLyricsViewOpen && !_resizingWindow)
             _rhythmTimer?.Start();
 
         if (_isLyricsViewOpen && !_ambientPaused && _settings.EnableAmbientMotion &&
             !_settings.UltraLowMemoryMode && Resources["AmbientGlowStoryboard"] is Storyboard sb)
         {
-            if (sustained) sb.Pause(this);
+            if (sustained || _resizingWindow) sb.Pause(this);
             else sb.Resume(this);
         }
     }
@@ -7744,7 +8017,7 @@ public partial class MainWindow : Window
     private void SetDesktopLyricsEnabled(bool enabled, bool showToast)
     {
         _settings.DesktopLyricsOnMinimize = enabled;
-        AppSettingsService.Save(_settings);
+        AppSettingsService.SaveAsync(_settings);
 
         if (enabled)
         {
@@ -7776,7 +8049,7 @@ public partial class MainWindow : Window
     private void SetDesktopLyricsClickThrough(bool enabled, bool showToast)
     {
         _settings.DesktopLyricsClickThrough = enabled;
-        AppSettingsService.Save(_settings);
+        AppSettingsService.SaveAsync(_settings);
 
         _desktopLyricsWindow?.SetClickThrough(enabled);
         UpdateDesktopLyricsToggleVisual();
@@ -7872,7 +8145,7 @@ public partial class MainWindow : Window
                 _settings.DesktopLyricsImmersiveHeight = cfg.ImmersiveHeight;
                 _settings.DesktopLyricsLeft = cfg.Left;
                 _settings.DesktopLyricsTop = cfg.Top;
-                AppSettingsService.Save(_settings);
+                AppSettingsService.SaveAsync(_settings);
             };
         }
 
@@ -8064,11 +8337,32 @@ public partial class MainWindow : Window
         }
     }
 
+    // The centered player can move without resizing. Its own grid spacer changes
+    // size after arrange, when the actual source coordinates are available.
+    private void PlayerGlassLayout_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        SyncPlayerGlass();
+    }
+
+    private void SyncPlayerGlass()
+    {
+        if (PlayerPillGlassClipHost == null || !PlayerPillGlassClipHost.IsVisible) return;
+        SyncPanelGlass(PlayerPillGlassClipHost, PlayerPillGlassClip, PillAmbient);
+        // Use the inner bounds plus the blur margin even when the live rectangle
+        // is being re-enabled and has not yet been arranged.
+        SyncSceneRegion(PlayerPillGlassClipHost, PlayerPillLiveBrush, 20.0);
+        if (_pillRefractionEffect != null && TopPlayerBarBorder != null && TopPlayerBarBorder.ActualWidth > 1 && TopPlayerBarBorder.ActualHeight > 1)
+        {
+            var ctrlSize = new Point(TopPlayerBarBorder.ActualWidth, TopPlayerBarBorder.ActualHeight);
+            if (_pillRefractionEffect.ControlSize != ctrlSize)
+                _pillRefractionEffect.ControlSize = ctrlSize;
+        }
+    }
+
     private void FloatingGlass_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (_isSidebarAnimating)
             return;
-        SyncSidebarClipRects();
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateGlassBackdropRects);
     }
 
@@ -8101,17 +8395,12 @@ public partial class MainWindow : Window
     private System.Windows.Media.Effects.BlurEffect? _sidebarLiveBlurEffect;
     private System.Windows.Media.Effects.BlurEffect? _railLiveBlurEffect;
 
-    /// <summary>
-    /// 统一管理实时 VisualBrush + BlurEffect + 边缘折射 ShaderEffect 的挂载与彻底释放：
-    /// 仅在 High（强）档且非侧边栏动画期间启用；Standard / Off 档全部置空 Visual 与 Effect，零滚动 GPU 开销。
-    /// </summary>
-    private void SetLiveVisualBrushActive(bool active)
+    // Playback glass follows the user's material setting for the entire sidebar transition.
+    private void SetPlayerLiveGlassActive(bool active)
     {
-        if (active && NormalizedGlassIntensity == "High" && !_isSidebarAnimating)
+        if (active)
         {
             _pillLiveBlurEffect ??= new System.Windows.Media.Effects.BlurEffect { Radius = 5.5, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance };
-            _sidebarLiveBlurEffect ??= new System.Windows.Media.Effects.BlurEffect { Radius = 7.0, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance };
-            _railLiveBlurEffect ??= new System.Windows.Media.Effects.BlurEffect { Radius = 7.0, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance };
             _pillRefractionEffect ??= new LiquidGlassRefractionEffect
             {
                 CornerRadius = 28.0,
@@ -8132,7 +8421,25 @@ public partial class MainWindow : Window
                     _pillRefractionEffect.ControlSize = new Point(TopPlayerBarBorder.ActualWidth, TopPlayerBarBorder.ActualHeight);
                 PlayerPillLiveRefractHost.Effect = _pillRefractionEffect;
             }
+        }
+        else
+        {
+            if (PlayerPillLiveBrush != null) PlayerPillLiveBrush.Visual = null;
+            if (PlayerPillLiveBackdrop != null)
+            {
+                PlayerPillLiveBackdrop.Effect = null;
+                PlayerPillLiveBackdrop.Visibility = Visibility.Collapsed;
+            }
+            if (PlayerPillLiveRefractHost != null) PlayerPillLiveRefractHost.Effect = null;
+        }
+    }
 
+    private void SetSidebarLiveGlassActive(bool active)
+    {
+        if (active)
+        {
+            _sidebarLiveBlurEffect ??= new System.Windows.Media.Effects.BlurEffect { Radius = 7.0, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance };
+            _railLiveBlurEffect ??= new System.Windows.Media.Effects.BlurEffect { Radius = 7.0, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance };
             if (SidebarLiveBrush != null) SidebarLiveBrush.Visual = MainViewportLayer;
             if (SidebarLiveBackdrop != null)
             {
@@ -8149,14 +8456,6 @@ public partial class MainWindow : Window
         }
         else
         {
-            if (PlayerPillLiveBrush != null) PlayerPillLiveBrush.Visual = null;
-            if (PlayerPillLiveBackdrop != null)
-            {
-                PlayerPillLiveBackdrop.Effect = null;
-                PlayerPillLiveBackdrop.Visibility = Visibility.Collapsed;
-            }
-            if (PlayerPillLiveRefractHost != null) PlayerPillLiveRefractHost.Effect = null;
-
             if (SidebarLiveBrush != null) SidebarLiveBrush.Visual = null;
             if (SidebarLiveBackdrop != null)
             {
@@ -8189,25 +8488,45 @@ public partial class MainWindow : Window
 
             SyncPanelGlass(SidebarGlassClipHost, SidebarGlassClip);
             SyncPanelGlass(CollapsedRailGlassClipHost, CollapsedRailGlassClip);
-            SyncPanelGlass(PlayerPillGlassClipHost, PlayerPillGlassClip, PillAmbient);
-            SyncPanelGlass(SettingsGlassClipHost, SettingsGlassClip, SettingsAmbient, SettingsCardTranslate);
-            SyncPanelGlass(QueueGlassClipHost, QueueGlassClip, QueueAmbient, QueuePanelTranslate);
+            SyncPlayerGlass();
+            SyncPanelGlass(SettingsGlassClipHost, SettingsGlassClip, SettingsAmbient, SettingsBackdrop);
+            SyncPanelGlass(QueueGlassClipHost, QueueGlassClip, QueueAmbient, QueueBackdrop);
+            SyncSceneRegion(QueueBackdrop, QueueScene, 19);
+            if (RoamPrompt.IsVisible) SyncDialogGlass();
             if (TopRightControlsBorder.IsVisible)
                 SetAmbientRegion(WindowButtonsAmbient, new Rect(TopRightControlsBorder.TranslatePoint(new Point(), RootGrid), TopRightControlsBorder.RenderSize));
 
-            // 侧边栏、折叠窄栏与底部播放栏：统一实时采样背后 MainViewportLayer（滑动卡片/歌单封面实时虚化透出）
+            // Both sidebar layouts sample the main viewport.
             SyncLiveViewportGlassBrush(UnifiedSidebar, SidebarLiveBackdrop, SidebarLiveBrush, pad: 24.0);
             SyncLiveViewportGlassBrush(CollapsedRailBorder, CollapsedRailLiveBackdrop, CollapsedRailLiveBrush, pad: 24.0);
-            SyncLiveViewportGlassBrush(TopPlayerBarBorder, PlayerPillLiveBackdrop, PlayerPillLiveBrush, pad: 20.0);
-
-            if (_pillRefractionEffect != null && TopPlayerBarBorder != null && TopPlayerBarBorder.ActualWidth > 1 && TopPlayerBarBorder.ActualHeight > 1)
-            {
-                var ctrlSize = new Point(TopPlayerBarBorder.ActualWidth, TopPlayerBarBorder.ActualHeight);
-                if (_pillRefractionEffect.ControlSize != ctrlSize)
-                    _pillRefractionEffect.ControlSize = ctrlSize;
-            }
         }
         catch { }
+    }
+
+    // Only the aperture moves. Cancel the parent's translation in the source
+    // layer using the SAME WPF transform, including during clock animations.
+    // The extra strip in XAML covers the gap to the window edge as it slides.
+    private static void PinGlassBackdrop(UIElement source, TranslateTransform travel)
+    {
+        var reverse = new ScaleTransform(-1, -1);
+        reverse.Freeze();
+        source.RenderTransform = new TransformGroup { Children = { reverse, travel, reverse } };
+    }
+
+    private void SyncDialogGlass()
+    {
+        SyncPanelGlass(RoamGlass, RoamClip, RoamAmbient, RoamBackdrop);
+        SyncSceneRegion(RoamBackdrop, RoamScene, 25);
+    }
+
+    // Sample only the viewport behind a floating surface, never its own contents.
+    private void SyncSceneRegion(FrameworkElement host, VisualBrush brush, double pad)
+    {
+        if (brush.Visual == null || !host.IsVisible || host.ActualWidth < 1 || host.ActualHeight < 1) return;
+        var origin = host.TranslatePoint(new Point(), MainViewportLayer);
+        origin.Offset(-pad, -pad);
+        var bounds = new Rect(origin.X, origin.Y, host.ActualWidth + pad * 2, host.ActualHeight + pad * 2);
+        if (brush.Viewbox != bounds) brush.Viewbox = bounds;
     }
 
     private void SyncLiveViewportGlassBrush(FrameworkElement? panel, UIElement? liveBackdrop, VisualBrush? liveBrush, double pad = 24.0)
@@ -8242,18 +8561,20 @@ public partial class MainWindow : Window
     }
 
     private void SyncPanelGlass(FrameworkElement host, RectangleGeometry clip,
-        VisualBrush? ambient = null, TranslateTransform? entrance = null)
+        VisualBrush? ambient = null, FrameworkElement? backdrop = null)
     {
         if (!host.IsVisible || host.ActualWidth <= 1 || host.ActualHeight <= 1) return;
         var bounds = new Rect(host.RenderSize);
         if (clip.Rect != bounds) clip.Rect = bounds;
         if (ambient?.Visual == null) return;
 
-        // Sample the destination even during a slide-in so the field of view
-        // doesn't shrink with the part of the panel that's currently on screen.
-        var origin = host.TranslatePoint(new Point(), RootGrid);
-        if (entrance != null) origin.Offset(-entrance.X, -entrance.Y);
-        SetAmbientRegion(ambient, new Rect(origin, host.RenderSize));
+        var source = backdrop ?? host;
+        var origin = source.TranslatePoint(new Point(), RootGrid);
+        var region = new Rect(origin, source.RenderSize);
+        if (backdrop == null) SetAmbientRegion(ambient, region);
+        // A pinned source extends past the window edge. Clamping its viewbox
+        // would offset the whole layer by the extra strip on that side.
+        else if (ambient.Viewbox != region) ambient.Viewbox = region;
     }
 
     // Only the rim carries highlights. A constant low-opacity center preserves
@@ -8283,16 +8604,18 @@ public partial class MainWindow : Window
         Resources["GlassDetailText"] = FreezeBrush(light ? Color.FromRgb(68, 67, 74) : Color.FromRgb(204, 204, 211));
         Resources["GlassActionTrack"] = off ? FindResource("ThemeHoverBrush")
             : FreezeBrush(light ? Color.FromArgb(10, 0, 0, 0) : Color.FromArgb(12, 255, 255, 255));
+        Resources["RoamTint"] = light ? Tint(96, 125) : Tint(112, 140);
         Resources["GlassPopupTint"] = light ? Tint(28, 51) : Tint(55, 86);
         Resources["GlassSettingsGroup"] = off ? FindResource("ThemeSettingsCardBrush") : light ? Tint(36, 62) : Tint(46, 75);
         Resources["GlassSettingsTile"] = off ? FindResource("ThemeSettingsBgBrush") : light ? Tint(40, 67) : Tint(60, 85);
         Resources["GlassQualityTint"] = FreezeBrush(Color.FromArgb(off ? (byte)255 : clear ? (byte)176 : (byte)208, 18, 18, 25));
 
         SetSidebarLensMaterial(off, clear);
-        SetLiveVisualBrushActive(clear && !_isSidebarAnimating);
+        SetPlayerLiveGlassActive(clear);
+        SetSidebarLiveGlassActive(clear && !_isSidebarAnimating);
         SetGlassLayersVisible(!off);
         UnifiedSidebar.BorderBrush = CollapsedRailBorder.BorderBrush = off ? outline : (Brush)FindResource("GlassPanelRim");
-        QueuePanel.BorderBrush = SettingsCardBorder.BorderBrush = off ? outline : (Brush)FindResource("GlassPanelRim");
+        SettingsCardBorder.BorderBrush = off ? outline : (Brush)FindResource("GlassPanelRim");
         TopPlayerBarBorder.BorderBrush = SearchBarBorder.BorderBrush = TopRightControlsBorder.BorderBrush = rim;
         WindowButtonsAmbient.Visual = off ? null : ShellAmbientHost;
         TopRightControlsBorder.Background = light ? Tint(20, 36) : Tint(36, 54);
@@ -8301,7 +8624,14 @@ public partial class MainWindow : Window
 
         // Denser text and artwork need a little more separation than the buttons.
         PlayerPillGlassTint.Background = light ? Tint(48, 71) : Tint(74, 100);
-        QueueGlassTint.Background = light ? Tint(53, 75) : Tint(82, 112);
+        QueueGlassTint.Background = light ? Tint(41, 65) : Tint(67, 96);
+        QueueBehind.Opacity = clear ? 0.65 : 0.46;
+        // Cover untouched glyphs beneath the panel. Only the softened viewport
+        // should show through the glass, otherwise titles appear twice.
+        QueueAmbient.Opacity = off ? 0 : 1;
+        QueueShade.Background = FreezeBrush(Color.FromArgb(off ? (byte)72 : (byte)36, 6, 6, 12));
+        QueuePanel.BorderBrush = rim;
+        QueueScene.Visual = !off && QueueOverlay.IsVisible ? MainViewportLayer : null;
         SettingsGlassTint.Background = light ? Tint(67, 94) : Tint(98, 128);
         PlayerPillShadowEffect.Opacity = light ? 0.12 : 0.26;
         PlayerPillShadowEffect.Color = Colors.Black;
@@ -8351,6 +8681,19 @@ public partial class MainWindow : Window
         var card = sender == QualityPopup ? QualityCard : SearchSuggestCard;
         var brush = sender == QualityPopup ? QualityAmbient : SuggestAmbient;
         brush.Drawing = CreatePopupBackdrop();
+        if (card == SearchSuggestCard)
+            SearchSuggestTranslate.Changed += SearchTravelChanged;
+        SyncPopupRegion(card, brush);
+    }
+
+    private void SearchTravelChanged(object? sender, EventArgs e)
+    {
+        if (SearchSuggestPopup.IsOpen && SearchSuggestCard.IsVisible && IsVisible)
+            SyncPopupRegion(SearchSuggestCard, SuggestAmbient);
+    }
+
+    private void SyncPopupRegion(FrameworkElement card, DrawingBrush brush)
+    {
         var origin = RootGrid.PointFromScreen(card.PointToScreen(new Point()));
         var corner = RootGrid.PointFromScreen(card.PointToScreen(new Point(card.ActualWidth, card.ActualHeight)));
         SetAmbientRegion(brush, new Rect(origin, corner));
@@ -8359,6 +8702,8 @@ public partial class MainWindow : Window
     private void AmbientPopup_Closed(object sender, EventArgs e)
     {
         var brush = sender == QualityPopup ? QualityAmbient : SuggestAmbient;
+        if (sender == SearchSuggestPopup)
+            SearchSuggestTranslate.Changed -= SearchTravelChanged;
         brush.Drawing = null;
     }
 
@@ -8491,7 +8836,7 @@ public partial class MainWindow : Window
 
             _settings.GlassIntensity = normalized;
             _settings.GlassQualityUserCustomized = true;
-            AppSettingsService.Save(_settings);
+            AppSettingsService.SaveAsync(_settings);
             UpdateGlassIntensityVisuals();
             ApplyGlassMaterialStyling();
             UpdateGlassBackdropRects();
@@ -8588,7 +8933,7 @@ public partial class MainWindow : Window
 
         _whatsNewCountdownTimer?.Stop();
         _settings.LastSeenVersion = AppSettings.CurrentAppVersion;
-        AppSettingsService.Save(_settings);
+        AppSettingsService.SaveAsync(_settings);
 
         var fadeOut = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(160)) { EasingFunction = SharedEaseOutCubic };
         fadeOut.Completed += (_, _) => WhatsNewOverlay.Visibility = Visibility.Collapsed;
@@ -8620,14 +8965,14 @@ public partial class MainWindow : Window
         _isSettingsOpen = true;
 
         SettingsOverlay.Visibility = Visibility.Visible;
-        SettingsCard.CacheMode = new BitmapCache { EnableClearType = true };
+        SettingsContent.CacheMode = new BitmapCache { EnableClearType = true };
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateGlassBackdropRects);
 
         var fadeIn = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(200)) { EasingFunction = SharedEaseOutQuart };
         fadeIn.Completed += (_, _) =>
         {
             if (_isSettingsOpen)
-                SettingsCard.CacheMode = null;
+                SettingsContent.CacheMode = null;
         };
         SettingsOverlay.BeginAnimation(OpacityProperty, fadeIn);
         SettingsCardTranslate.BeginAnimation(TranslateTransform.YProperty,
@@ -8698,13 +9043,13 @@ public partial class MainWindow : Window
         _isSettingsOpen = false;
         CancelWheelScroll(SettingsScroll);
 
-        SettingsCard.CacheMode = new BitmapCache { EnableClearType = true };
+        SettingsContent.CacheMode = new BitmapCache { EnableClearType = true };
         var fadeOut = new DoubleAnimation(SettingsOverlay.Opacity, 0.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = SharedEaseInCubic };
         fadeOut.Completed += (_, _) =>
         {
             if (!_isSettingsOpen)
             {
-                SettingsCard.CacheMode = null;
+                SettingsContent.CacheMode = null;
                 SettingsOverlay.Visibility = Visibility.Collapsed;
             }
         };
@@ -8754,7 +9099,7 @@ public partial class MainWindow : Window
         };
         ApplyPaletteToVisuals(ResolveEffectivePalette(_lastCoverPalette));
         UpdateThemeCardHighlights();
-        if (save) AppSettingsService.Save(_settings);
+        if (save) AppSettingsService.SaveAsync(_settings);
     }
 
     private void UpdateThemeCardHighlights()
@@ -9007,7 +9352,7 @@ public partial class MainWindow : Window
                 StopCoverRhythm();
         }
 
-        AppSettingsService.Save(_settings);
+        AppSettingsService.SaveAsync(_settings);
         RefreshLiveMemoryLabel();
     }
 
@@ -9115,7 +9460,7 @@ public partial class MainWindow : Window
                 return;
 
             _settings.LyricsBackgroundStyle = style;
-            AppSettingsService.Save(_settings);
+            AppSettingsService.SaveAsync(_settings);
             UpdateLyricsBgStyleVisuals();
             ApplyLyricsBackgroundStyleVisuals();
 
@@ -9150,7 +9495,7 @@ public partial class MainWindow : Window
             CurrentFpsText.Text = FormatFpsStatusText(fps);
             UpdateFpsPresetVisuals();
             ApplyAmbientFrameRate(fps);
-            AppSettingsService.Save(_settings);
+            AppSettingsService.SaveAsync(_settings);
             ShowToast(fps <= 0
                 ? $"已切换为垂直同步（自动匹配显示器 {_monitorRefreshHz} Hz，重启生效）"
                 : $"刷新率已设为 {fps} Hz（重启应用后全界面生效）");
@@ -9164,7 +9509,7 @@ public partial class MainWindow : Window
             _settings.PauseFadeMs = ms;
             _player.PauseFadeMs = ms;
             UpdateFadePresetVisuals();
-            AppSettingsService.Save(_settings);
+            AppSettingsService.SaveAsync(_settings);
             ShowToast(ms <= 0 ? "已关闭暂停淡出" : $"暂停淡出已设为 {ms / 1000.0:0.##} 秒");
         }
     }
@@ -9214,6 +9559,7 @@ public partial class MainWindow : Window
 
     private void ImmersiveLyricsLayer_MouseMove(object sender, MouseEventArgs e)
     {
+        if (_inSizeMove) return;
         if (!_isLyricsViewOpen) return;
         var pos = e.GetPosition(ImmersiveLyricsLayer);
         if (Math.Abs(pos.X - _lastMousePos.X) < 3 && Math.Abs(pos.Y - _lastMousePos.Y) < 3)
@@ -9231,6 +9577,7 @@ public partial class MainWindow : Window
 
     private void ImmersiveLyricsLayer_MouseLeave(object sender, MouseEventArgs e)
     {
+        if (_inSizeMove) return;
         if (_isImmersiveCursorHidden)
             SetImmersiveCursorHidden(false);
         if (_isLyricsViewOpen && !_isDraggingSlider && ShouldAutoHideImmersiveControlsNow)
@@ -9242,7 +9589,7 @@ public partial class MainWindow : Window
 
     private void SetImmersiveIdleState(bool idle)
     {
-        if ((idle && (_coverQueueOpen || LyricTimingPopup.IsOpen)) || _isImmersiveIdle == idle)
+        if ((idle && (BatchActive || _coverQueueOpen || LyricTimingPopup.IsOpen || LyricsMatchPopup.IsOpen)) || _isImmersiveIdle == idle)
             return;
         _isImmersiveIdle = idle;
 
@@ -9251,8 +9598,6 @@ public partial class MainWindow : Window
 
         ImmersiveTopBar.BeginAnimation(OpacityProperty, new DoubleAnimation(idle ? 0.0 : 1.0, dur) { EasingFunction = ease });
         ImmersiveTopBar.IsHitTestVisible = !idle;
-        if (idle) LyricsItemsControl.Resources["LyricsRowHover"] = Brushes.Transparent;
-        else LyricsItemsControl.Resources.Remove("LyricsRowHover");
 
         ImmersiveAlbumText.BeginAnimation(OpacityProperty, new DoubleAnimation(idle ? 0 : 1, dur) { EasingFunction = ease });
         ImmersiveAlbumText.IsHitTestVisible = !idle;
@@ -9360,15 +9705,17 @@ public partial class MainWindow : Window
             AppSettingsService.Save(_settings);
             if (_player.Queue.Count > 0)
             {
-                long activeId = _player.CurrentTrack?.Id ?? _pendingResumeTrack?.Id ?? _player.Queue[0].Id;
                 Interlocked.Increment(ref _queueSaveGeneration);
-                lock (_queueSaveLock) AppSettingsService.SaveLastQueue(_queueSourceName, _player.Queue, activeId);
+                lock (_queueSaveLock) AppSettingsService.SaveLastQueue(_queueSourceName, _player.Queue);
             }
         }
         catch { }
 
         try { SaveStartupCache(); } catch { }
 
+        _localLookup?.Cancel();
+        _localPicker?.Cancel();
+        StopCatalog();
         _localImportCts?.Cancel();
         _reconnectCts?.Cancel();
         _reconnectCts?.Dispose();
@@ -9381,6 +9728,8 @@ public partial class MainWindow : Window
         _playTrackCts?.Dispose();
         _filterCts?.Cancel();
         _filterCts?.Dispose();
+        StopShellMoveFrames();
+        ++_queueTransition; // Invalidate any pending layout or compositor callback.
         StopQueueMotion();
         _fullscreenWatchTimer.Stop();
         _idleHideTimer.Stop();
@@ -9805,7 +10154,7 @@ public partial class MainWindow : Window
                 _rhythmTimer.Tick += OnRhythmTick;
             }
             _rhythmTimer.Interval = RhythmInterval;
-            if (!_coverAnimationsSuspended) _rhythmTimer.Start();
+            if (!_coverAnimationsSuspended && !_resizingWindow) _rhythmTimer.Start();
         }
     }
 
@@ -9881,7 +10230,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (Stopwatch.GetTimestamp() < _coverFocusAnimUntilTicks)
+        if (_resizingWindow || Stopwatch.GetTimestamp() < _coverFocusAnimUntilTicks)
             return;
         var frame = Stopwatch.GetElapsedTime(0);
         var previous = _lastRhythmFrame;
@@ -10158,13 +10507,52 @@ public partial class MainWindow : Window
 
     private const double QueueClosedOffset = 384; // Include the right inset and the shadow.
 
+    private DispatcherTimer? _queueWarmup;
+
+    private void ScheduleQueueWarmup()
+    {
+        if (_isQueueOpen || _isLyricsViewOpen || _isReallyExiting || _settings.UltraLowMemoryMode || _isInLowPowerBackground)
+            return;
+        if (_queueWarmup == null)
+        {
+            _queueWarmup = new DispatcherTimer(DispatcherPriority.ContextIdle) { Interval = TimeSpan.FromMilliseconds(460) };
+            _queueWarmup.Tick += (_, _) =>
+            {
+                _queueWarmup.Stop();
+                if (_inSizeMove || _globalSmoothScrolls.Count != 0 || _isSidebarAnimating)
+                    ScheduleQueueWarmup();
+                else
+                    PrepareQueueView();
+            };
+        }
+        _queueWarmup.Stop();
+        _queueWarmup.Start();
+    }
+
+    private void PrepareQueueView()
+    {
+        if (_isQueueOpen || _isLyricsViewOpen || _isReallyExiting || _isInLowPowerBackground ||
+            !IsVisible || _settings.UltraLowMemoryMode || QueueOverlay.Visibility == Visibility.Visible)
+            return;
+        if (!_queueRowsDirty && QueueListBox.SelectedItem == _player.CurrentTrack &&
+            QueueOverlay.Visibility == Visibility.Hidden) return;
+        // Layout and virtualize the first viewport at idle. Keep live refraction detached until opening.
+        QueueOverlay.Visibility = Visibility.Hidden;
+        QueuePanelTranslate.X = QueueClosedOffset;
+        RefreshQueueList();
+    }
+
     private void SetQueueOpen(bool open)
     {
         if (_isQueueOpen == open) return;
+        EndBatchForNavigation();
         _isQueueOpen = open;
         int transition = ++_queueTransition;
         StopQueueMotion();
-        QueuePanel.CacheMode = MovingQueueCache;
+        // Separate the stationary blur from the sliding foreground. The live
+        // VisualBrush still invalidates this surface when the source changes.
+        QueuePanel.CacheMode = SystemParameters.ClientAreaAnimation ? MovingQueueCache : null;
+        QueueBackdrop.CacheMode = NormalizedGlassIntensity == "Off" ? null : QueuePanel.CacheMode;
         bool closed = QueueOverlay.Visibility != Visibility.Visible;
         if (open)
         {
@@ -10173,6 +10561,7 @@ public partial class MainWindow : Window
             {
                 // Realize and position the current rows off screen. Do not consume the
                 // first frames of the slide while WPF is measuring a recycled list.
+                QueueScene.Visual = NormalizedGlassIntensity == "Off" ? null : MainViewportLayer;
                 QueuePanelTranslate.X = QueueClosedOffset;
                 QueueOverlay.Visibility = Visibility.Visible;
                 RefreshQueueList();
@@ -10180,66 +10569,112 @@ public partial class MainWindow : Window
                 {
                     if (transition != _queueTransition) return;
                     UpdateGlassBackdropRects();
-                    AnimateQueue(true, transition);
+                    _ = AnimateQueueAsync(true, transition);
                 });
                 return;
             }
         }
 
-        AnimateQueue(open, transition);
+        _ = AnimateQueueAsync(open, transition);
     }
-
-    private EventHandler? _queueFrame;
 
     private void StopQueueMotion()
     {
-        if (_queueFrame == null) return;
-        CompositionTarget.Rendering -= _queueFrame;
-        _queueFrame = null;
+        // Snapshot animated values before replacing a clock on rapid reversals.
+        double x = QueuePanelTranslate.X, shade = QueueShade.Opacity;
+        QueuePanelTranslate.BeginAnimation(TranslateTransform.XProperty, null);
+        QueueShade.BeginAnimation(OpacityProperty, null);
+        QueuePanelTranslate.X = x;
+        QueueShade.Opacity = shade;
     }
 
-    private void AnimateQueue(bool open, int transition)
+    private async Task AnimateQueueAsync(bool open, int transition)
     {
         double from = QueuePanelTranslate.X;
         double to = open ? 0 : QueueClosedOffset;
-        double shade = QueueShade.Opacity;
         double remaining = Math.Clamp(Math.Abs(to - from) / QueueClosedOffset, 0, 1);
-        double duration = Math.Max(100, (open ? 460 : 390) * Math.Sqrt(remaining));
-        var spline = open ? new KeySpline(.24, .04, .22, 1) : new KeySpline(.42, 0, .32, 1);
-        double elapsed = 0;
-        TimeSpan? lastFrame = null;
-
-        // Do not skip ahead on an expensive frame (first cover upload, layout, etc.).
-        // Move only the cached panel and the shade. No per-frame layout or bitmap capture.
-        _queueFrame = (_, args) =>
+        void Finish()
         {
-            if (transition != _queueTransition || args is not RenderingEventArgs frame) return;
-            var now = frame.RenderingTime;
-            double dt = (now - (lastFrame ?? now)).TotalMilliseconds;
-            lastFrame = now;
-            if (dt <= 0) return;
-            double frameMs = 1000d / Math.Max(30, EffectiveAnimationFps);
-            elapsed += Math.Min(dt, frameMs * 1.35);
-            double t = IsVisible && WindowState != WindowState.Minimized ? Math.Min(1, elapsed / duration) : 1;
-            QueuePanelTranslate.X = from + (to - from) * spline.GetSplineProgress(t);
-            QueueShade.Opacity = shade + ((open ? 1 : 0) - shade) * (0.5 - 0.5 * Math.Cos(t * Math.PI));
-            if (t < 1) return;
-            StopQueueMotion();
-            QueuePanel.CacheMode = null;
+            if (transition != _queueTransition) return;
+            QueuePanelTranslate.BeginAnimation(TranslateTransform.XProperty, null);
+            QueueShade.BeginAnimation(OpacityProperty, null);
+            QueuePanelTranslate.X = to;
+            QueueShade.Opacity = open ? 1 : 0;
+            QueuePanel.CacheMode = QueueBackdrop.CacheMode = null;
             if (open) UpdateGlassBackdropRects();
-            else QueueOverlay.Visibility = Visibility.Collapsed;
+            else
+            {
+                QueueOverlay.Visibility = _settings.UltraLowMemoryMode ? Visibility.Collapsed : Visibility.Hidden;
+                QueueScene.Visual = null;
+            }
+        }
+        if (!SystemParameters.ClientAreaAnimation || remaining < .001 || !IsVisible || WindowState == WindowState.Minimized)
+        {
+            Finish();
+            return;
+        }
+
+        var duration = TimeSpan.FromMilliseconds(Math.Max(100, (open ? 460 : 390) * Math.Sqrt(remaining)));
+        var spline = open ? new KeySpline(.24, .04, .22, 1) : new KeySpline(.42, 0, .32, 1);
+        double shadeFrom = QueueShade.Opacity, shadeTo = open ? 1 : 0;
+        var elapsed = TimeSpan.Zero;
+
+        // On high-refresh desktops WPF can start a new clock at the idle cadence.
+        // Wait off the UI thread, with at most one outstanding wait per transition.
+        // Drive both properties from elapsed time so a late pulse never adds drift.
+        if (_settings.TargetFps == 0 && _monitorRefreshHz > 60)
+        {
+            long start = Stopwatch.GetTimestamp();
+            int missed = 0;
+            while (true)
+            {
+                long before = Stopwatch.GetTimestamp();
+                int status = await Task.Run(WaitForDesktopFrame);
+                if (transition != _queueTransition) return;
+                elapsed = Stopwatch.GetElapsedTime(start);
+                if (elapsed >= duration || !IsVisible || WindowState == WindowState.Minimized)
+                {
+                    Finish();
+                    return;
+                }
+                double interval = Stopwatch.GetElapsedTime(before).TotalMilliseconds;
+                missed = interval > 1600.0 / _monitorRefreshHz ? missed + 1 : 0;
+                if (status != 0 || interval < 1 || missed >= 4) break;
+                double progress = elapsed.TotalMilliseconds / duration.TotalMilliseconds;
+                QueuePanelTranslate.X = from + (to - from) * spline.GetSplineProgress(progress);
+                QueueShade.Opacity = shadeFrom + (shadeTo - shadeFrom) * (.5 - .5 * Math.Cos(Math.PI * progress));
+            }
+        }
+
+        // Preserve the requested FPS cap. If desktop pacing is unavailable,
+        // continue the very same curve at its current time using WPF clocks.
+        var slide = new DoubleAnimationUsingKeyFrames { Duration = duration, BeginTime = -elapsed };
+        slide.KeyFrames.Add(new LinearDoubleKeyFrame(from, KeyTime.FromPercent(0)));
+        slide.KeyFrames.Add(new SplineDoubleKeyFrame(to, KeyTime.FromPercent(1), spline));
+        var fade = new DoubleAnimation(shadeFrom, shadeTo, duration)
+        {
+            BeginTime = -elapsed,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
         };
-        CompositionTarget.Rendering += _queueFrame;
+        if (_settings.TargetFps > 0)
+        {
+            Timeline.SetDesiredFrameRate(slide, EffectiveAnimationFps);
+            Timeline.SetDesiredFrameRate(fade, EffectiveAnimationFps);
+        }
+        slide.Completed += (_, _) => Finish();
+        QueueShade.BeginAnimation(OpacityProperty, fade);
+        QueuePanelTranslate.BeginAnimation(TranslateTransform.XProperty, slide);
     }
 
     private void RefreshQueueList(bool center = true)
     {
         var queue = _player.Queue;
-        if (!ReferenceEquals(QueueListBox.ItemsSource, queue))
-            QueueListBox.ItemsSource = queue;
-        else if (_queueRowsDirty)
-            QueueListBox.Items.Refresh();
-        _queueRowsDirty = false;
+        // Use a stable snapshot. The player may mutate its List while the hidden view is arranged.
+        if (_queueRowsDirty || QueueListBox.ItemsSource == null)
+        {
+            QueueListBox.ItemsSource = queue.ToArray();
+            _queueRowsDirty = false;
+        }
         if (queue.Count > 0 && !string.IsNullOrWhiteSpace(_queueSourceName))
         {
             QueueSourceText.Text = $"来自：{_queueSourceName}";
@@ -10258,7 +10693,7 @@ public partial class MainWindow : Window
         if (_player.CurrentTrack is TrackItem current)
         {
             QueueListBox.SelectedItem = current;
-            if (center && !QueueRowInView(current))
+            if (center && _batchHost != QueueListBox && !QueueRowInView(current))
                 QueueListBox.ScrollIntoView(current);
         }
     }
@@ -10280,7 +10715,7 @@ public partial class MainWindow : Window
 
     private async void QueueListBox_Click(object sender, MouseButtonEventArgs e)
     {
-        if (IsQueueShortcut(e)) return;
+        if (_batchHost == QueueListBox || IsQueueShortcut(e)) return;
         if (QueueListBox.SelectedItem is TrackItem track &&
             (_player.CurrentTrack is not TrackItem current || track.Id != current.Id || track.Source != current.Source))
         {
@@ -10291,6 +10726,7 @@ public partial class MainWindow : Window
 
     private async void QueueListBox_DoubleClick(object sender, MouseButtonEventArgs e)
     {
+        if (_batchHost == QueueListBox) return;
         if (IsQueueShortcut(e)) return;
         if (QueueListBox.SelectedItem is TrackItem track)
         {
@@ -10301,6 +10737,11 @@ public partial class MainWindow : Window
 
     private void Window_PreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
+        if (RoamPrompt.IsVisible)
+        {
+            if (e.ChangedButton is MouseButton.XButton1 or MouseButton.XButton2) e.Handled = true;
+            return;
+        }
         MarkUserActivity();
         if (_globalSmoothScrolls.Count > 0)
         {
@@ -10315,7 +10756,7 @@ public partial class MainWindow : Window
         }
 
         // 鼠标侧键返回（XButton1）：浏览歌单 / 歌手 / 专辑后一键返回上一页
-        if (e.ChangedButton == MouseButton.XButton1)
+        if (e.ChangedButton == MouseButton.XButton1 && !BatchActive)
         {
             if (BackNavBtn.IsEnabled)
             {
@@ -10408,7 +10849,7 @@ public partial class MainWindow : Window
         _recordingHotkeyAction = null;
         _settings.EnableGlobalHotkeys = ChkGlobalHotkeys.IsChecked == true;
         UpdateGlobalHotkeyVisuals();
-        AppSettingsService.Save(_settings);
+        AppSettingsService.SaveAsync(_settings);
         ApplyGlobalHotkeys(showConflictToast: true);
         if (_settings.EnableGlobalHotkeys)
             ShowToast("已开启全局快捷键（全屏游戏 / 托盘后台均可用）");
@@ -10442,7 +10883,7 @@ public partial class MainWindow : Window
         _settings.HotkeyPrev = "Ctrl+Shift+Left";
         _settings.HotkeyVolUp = "Ctrl+Shift+Up";
         _settings.HotkeyVolDown = "Ctrl+Shift+Down";
-        AppSettingsService.Save(_settings);
+        AppSettingsService.SaveAsync(_settings);
         UpdateGlobalHotkeyVisuals();
         ApplyGlobalHotkeys(showConflictToast: true);
         ShowToast("全局快捷键已恢复默认（Ctrl + Shift + 方向键/空格）");
@@ -10450,6 +10891,17 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (RoamPrompt.IsVisible)
+        {
+            if (e.Key == Key.Escape) { CloseRoamPrompt(); e.Handled = true; }
+            // Tab, Space and Enter stay within the confirmation controls.
+            return;
+        }
+        if (BatchActive)
+        {
+            BatchKeyDown(sender, e);
+            return;
+        }
         if (LyricTimingPopup.IsOpen && e.Key == Key.Escape)
         {
             LyricTimingPopup.IsOpen = false;
@@ -10485,7 +10937,7 @@ public partial class MainWindow : Window
                     case HotkeyAction.VolumeDown: _settings.HotkeyVolDown = combo; break;
                 }
                 _recordingHotkeyAction = null;
-                AppSettingsService.Save(_settings);
+                AppSettingsService.SaveAsync(_settings);
                 UpdateGlobalHotkeyVisuals();
                 ApplyGlobalHotkeys(showConflictToast: true);
                 ShowToast($"快捷键已设为 {GlobalHotkeyService.FormatDisplay(combo)}");
@@ -10656,6 +11108,15 @@ public partial class MainWindow : Window
     [DllImport("dwmapi.dll")]
     private static extern int DwmFlush();
 
+    private static int WaitForDesktopFrame()
+    {
+        try { return DwmFlush(); }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return -1; // Reduced Windows installations may lack desktop composition.
+        }
+    }
+
     private async Task PaceWheelScrollAsync(int generation, int refreshHz)
     {
         int missedPeriods = 0;
@@ -10664,7 +11125,7 @@ public partial class MainWindow : Window
             // DWM waits on a worker. Only one UI update can be outstanding,
             // including when the window is cancelled, hidden or retargeted.
             long start = Stopwatch.GetTimestamp();
-            int status = await Task.Run(DwmFlush);
+            int status = await Task.Run(WaitForDesktopFrame);
             if (generation != _wheelGeneration) return;
             double intervalMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             missedPeriods = intervalMs > 1600.0 / refreshHz ? missedPeriods + 1 : 0;
@@ -10681,6 +11142,7 @@ public partial class MainWindow : Window
 
     private void Window_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
+        if (RoamPrompt.IsVisible) { e.Handled = true; return; }
         MarkUserActivity();
 
         // 音量区域 / Shift 横向滚轮由各自处理器接管，不抢占
@@ -10716,6 +11178,54 @@ public partial class MainWindow : Window
 
         AddWheelScroll(targetSv, -e.Delta / 120.0 * WheelScrollMotion.DistancePerDetent, horizontal: false, visualOffset);
         e.Handled = true;
+    }
+
+    private int _prefetchPage = -1;
+    private int _prefetchEpoch;
+
+    private async void PrefetchTrackRows(object sender, ScrollChangedEventArgs e)
+    {
+        if (!TracksListBox.IsVisible || _settings.UltraLowMemoryMode || _currentTracks.Count == 0 ||
+            e.OriginalSource is not ScrollViewer { TemplatedParent: ListBox } ||
+            e.ExtentHeight <= e.ViewportHeight || e.ViewportHeight < 1) return;
+        var tracks = _currentTracks;
+        double density = tracks.Count / e.ExtentHeight;
+        int step = Math.Clamp((int)Math.Ceiling(e.ViewportHeight * density), 5, 24);
+        int page = (int)(e.VerticalOffset * density) / step;
+        if (_prefetchPage == page && e.ExtentHeightChange == 0 && e.ViewportHeightChange == 0) return;
+        int epoch = ++_prefetchEpoch;
+        int direction = page < _prefetchPage ? -1 : 1;
+        _prefetchPage = page;
+        // WPF creates its cache rows at idle. Also cover the next viewport when a continuous drag keeps it busy.
+        int start = direction > 0 ? (page + 1) * step : page * step - 1;
+        for (int i = 0; i < 3 * step; i++)
+        {
+            int index = start + i * direction;
+            if ((uint)index >= (uint)tracks.Count || epoch != _prefetchEpoch || _isReallyExiting ||
+                !ReferenceEquals(_currentTracks, tracks) || !TracksListBox.IsVisible) return;
+            await _imageCache.GetImageAsync(tracks[index].CoverUrl, 72);
+        }
+    }
+
+    private void EnableThumbTracking(SongListBox list)
+    {
+        TrackScrollPanel? dragging = null;
+        list.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, e) =>
+        {
+            if (e.OriginalSource is not Thumb { TemplatedParent: ScrollBar { Orientation: Orientation.Vertical } })
+                return;
+            dragging = FindDescendant<TrackScrollPanel>(list);
+            if (dragging?.ScrollOwner is not { } owner) return;
+            CancelWheelScroll(owner);
+            dragging.SetThumbTracking(true);
+        }), true);
+        void Finish()
+        {
+            dragging?.SetThumbTracking(false);
+            dragging = null;
+        }
+        list.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => Finish()), true);
+        list.Unloaded += (_, _) => Finish();
     }
 
     private static ScrollViewer? FindVerticalScrollViewer(DependencyObject start)
@@ -10756,7 +11266,8 @@ public partial class MainWindow : Window
             if (Math.Clamp(offset + delta, 0, limit) == offset)
                 return;
             var cadence = page?.WheelCadence ?? trackPanel?.WheelCadence;
-            _globalSmoothScrolls[viewer] = motion = new WheelScrollMotion(horizontal, offset, trackPanel, cadence);
+            _globalSmoothScrolls[viewer] = motion = new WheelScrollMotion(horizontal, offset, trackPanel, cadence,
+                trackPanel?.UseLayoutRounding == true ? VisualTreeHelper.GetDpi(trackPanel).DpiScaleY : 0);
         }
         motion.Add(delta, motion.TrackPanel?.DisplayedOffset ?? offset, limit, Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
         if (startRendering)

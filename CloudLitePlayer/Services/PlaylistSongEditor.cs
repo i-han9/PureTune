@@ -16,8 +16,12 @@ internal sealed class PlaylistSongEditor(
     internal static List<PlaylistItem> Destinations(IEnumerable<PlaylistItem> playlists, TrackItem song,
         PlaylistItem? from) => playlists.Where(p => p.Source == song.Source && CanEdit(p) && p.Id != from?.Id).ToList();
 
+    internal bool Confirmed { get; private set; }
+    internal bool Skipped { get; private set; }
+
     internal async Task<string> EditAsync(TrackItem song, PlaylistItem? from, PlaylistItem? to)
     {
+        Confirmed = Skipped = false;
         bool Valid(PlaylistItem p) => p.Source == song.Source && CanEdit(p);
         if (song.Id == 0 || (from == null && to == null) || (from != null && !Valid(from)) || (to != null && !Valid(to)) ||
             from != null && to != null && from.Id == to.Id)
@@ -55,6 +59,7 @@ internal sealed class PlaylistSongEditor(
                 if (original == null)
                 {
                     refresh(from, source);
+                    Skipped = true;
                     return "歌曲已不在原歌单中";
                 }
             }
@@ -64,15 +69,17 @@ internal sealed class PlaylistSongEditor(
                 if (destination.Any(Matches))
                 {
                     refresh(to, destination);
+                    Skipped = true;
                     return from == null ? $"歌曲已在「{to.Name}」中" : "目标歌单已有这首歌，原歌单未作改动";
                 }
                 if (!await Change(to, original ?? song, true))
                     return "未确认添加成功，请刷新歌单核对";
-                if (from == null) return $"已添加到「{to.Name}」";
+                if (from == null) { Confirmed = true; return $"已添加到「{to.Name}」"; }
                 copied = true;
             }
             if (!await Change(from!, original!, false))
                 return copied ? "已加入目标歌单，原歌单移除未确认" : "未确认移除成功，请刷新歌单核对";
+            Confirmed = true;
             return copied ? $"已移动到「{to!.Name}」" : $"已从「{from!.Name}」移除";
         }
         catch (Exception)

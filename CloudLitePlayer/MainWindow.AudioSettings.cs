@@ -55,7 +55,7 @@ public partial class MainWindow
         if (source == MusicSource.QQ) _settings.QQQuality = quality;
         else _settings.Quality = quality;
         if (_activeSource == source) _player.Quality = quality;
-        AppSettingsService.Save(_settings);
+        AppSettingsService.SaveAsync(_settings);
         UpdateQualityBadgeTexts();
         UpdateQualityPopupForSource(source);
         if (!changed) return;

@@ -16,6 +16,7 @@ public partial class MainWindow
 
     private void QueueRow_RightClick(object sender, MouseButtonEventArgs e)
     {
+        if (sender == _batchHost) return;
         if (e.OriginalSource is not DependencyObject node ||
             ItemsControl.ContainerFromElement((ListBox)sender, node) is not ListBoxItem { DataContext: TrackItem track } row) return;
         e.Handled = true;
@@ -47,6 +48,7 @@ public partial class MainWindow
     private void OpenQueuePicker(TrackItem? after)
     {
         _insertAfter = after;
+        LocalRemoveAction.Visibility = Visibility.Collapsed;
         QueuePicker.Visibility = Visibility.Visible;
         PlaylistActions.Visibility = SongMenuBody.Visibility = QueueRemoveAction.Visibility = QueueMenuActions.Visibility = Visibility.Collapsed;
         QueuePickerHeader.Text = (after == null ? "添加到队尾" : "插到这首歌之后") + " · 筛选当前页面歌曲";
@@ -114,10 +116,12 @@ public partial class MainWindow
             await RemoveQueuedSongAsync(track);
     }
 
-    private async Task RemoveQueuedSongAsync(TrackItem track)
+    private Task RemoveQueuedSongAsync(TrackItem track) => RemoveQueuedSongsAsync([track]);
+
+    private async Task RemoveQueuedSongsAsync(List<TrackItem> tracks)
     {
         bool resume = _player.IsPlaying;
-        bool current = ReferenceEquals(_player.CurrentTrack, track);
+        bool current = _player.CurrentTrack is { } active && tracks.Contains(active);
         if (current)
         {
             _playTrackCts?.Cancel();
@@ -126,7 +130,7 @@ public partial class MainWindow
             _pendingResumeTrack = null;
             _pendingResumeSeconds = 0;
         }
-        if (!_player.RemoveQueuedTrack(track)) return;
+        if (!_player.RemoveQueuedTracks(tracks)) return;
         if (current && _player.CurrentTrack is { } next)
         {
             if (resume) await PlayTrackAsync(next);
@@ -176,6 +180,7 @@ public partial class MainWindow
         _settings.LastPositionSeconds = 0;
         _lastUiTrack = null;
         _lyricTimingTrackKey = null;
+        SetLocalLyricsTarget(null);
         _usingEstimatedSweep = false;
         LyricTimingSource.Text = "暂无歌词";
         CancelLyricCue();

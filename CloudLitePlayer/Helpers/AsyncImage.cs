@@ -11,7 +11,7 @@ namespace CloudLitePlayer.Helpers;
 /// <summary>
 /// Attached property that loads artwork through our fast pooled + disk-cached ImageCacheService
 /// instead of WPF's slow WinINet URL loader, with automatic cancellation on virtualized item recycling
-/// and frame-paced UI texture commits (max 3 covers/frame) so scrolling and cover loads stay 144fps silky.
+/// and frame-paced UI texture commits (max 3 covers/frame).
 /// </summary>
 public static class AsyncImage
 {
@@ -21,7 +21,7 @@ public static class AsyncImage
 
     // 按帧分批提交封面到 UI 树，避免 20~40 张图同一帧集中上传 GPU 纹理引发瞬时掉帧
     private const int MaxCommitsPerFrame = 3;
-    private static readonly Queue<(Image Img, string Url, int Size, BitmapImage Bmp)> PendingCommits = new();
+    private static readonly Queue<(FrameworkElement Img, string Url, int Size, BitmapImage Bmp)> PendingCommits = new();
     private static bool _drainScheduled;
     private static TimeSpan? _lastCommitFrame;
 
@@ -50,7 +50,7 @@ public static class AsyncImage
 
     private static void OnDecodeSizeChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        if (d is Image img && !string.IsNullOrWhiteSpace(GetUrl(img)))
+        if (d is FrameworkElement img && img is Image or Border && !string.IsNullOrWhiteSpace(GetUrl(img)))
         {
             LoadImageForElement(img, GetUrl(img));
         }
@@ -71,12 +71,39 @@ public static class AsyncImage
 
     private static void OnUrlChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        if (d is not Image img)
+        if (d is not FrameworkElement img || img is not (Image or Border))
             return;
         LoadImageForElement(img, e.NewValue as string);
     }
 
-    private static async void LoadImageForElement(Image img, string? url)
+    // Recycled rows have a fixed artwork slot. Repainting a brush does not
+    // invalidate the row's measured size as changing Image.Source would.
+    private static ImageSource? Current(FrameworkElement view) => view is Image image
+        ? image.Source : ((view as Border)?.Background as ImageBrush)?.ImageSource;
+
+    private static void Paint(FrameworkElement view, BitmapImage? bitmap)
+    {
+        if (view is Image image) { image.Source = bitmap; return; }
+        if (view is not Border slot) return;
+        if (bitmap == null) { slot.Background = null; return; }
+        var brush = new ImageBrush(bitmap) { Stretch = Stretch.UniformToFill };
+        brush.Freeze();
+        slot.Background = brush;
+    }
+
+    private static bool InViewport(FrameworkElement view)
+    {
+        if (view is not Border) return true;
+        for (DependencyObject? p = view; p != null; p = VisualTreeHelper.GetParent(p))
+        {
+            if (p is not ScrollViewer scroll) continue;
+            var bounds = view.TransformToAncestor(scroll).TransformBounds(new Rect(view.RenderSize));
+            return bounds.IntersectsWith(new Rect(scroll.RenderSize));
+        }
+        return true;
+    }
+
+    private static async void LoadImageForElement(FrameworkElement img, string? url)
     {
         if (CacheService == null)
             return;
@@ -91,7 +118,7 @@ public static class AsyncImage
 
         if (string.IsNullOrWhiteSpace(url))
         {
-            img.Source = null;
+            Paint(img, null);
             return;
         }
 
@@ -103,12 +130,12 @@ public static class AsyncImage
         {
             img.BeginAnimation(UIElement.OpacityProperty, null);
             img.Opacity = 1.0;
-            img.Source = cached;
+            Paint(img, cached);
             return;
         }
 
         // Clear stale recycled image immediately so wrong cover never flashes
-        img.Source = null;
+        Paint(img, null);
 
         var cts = new CancellationTokenSource();
         img.SetValue(ActiveCtsProperty, cts);
@@ -130,7 +157,7 @@ public static class AsyncImage
         }
     }
 
-    private static void EnqueueCommit(Image img, string url, int size, BitmapImage bmp)
+    private static void EnqueueCommit(FrameworkElement img, string url, int size, BitmapImage bmp)
     {
         PendingCommits.Enqueue((img, url, size, bmp));
         if (_drainScheduled)
@@ -151,11 +178,11 @@ public static class AsyncImage
             var (img, url, size, bmp) = PendingCommits.Dequeue();
 
             // 已被虚拟化回收或已切换 URL/不可见的控件直接跳过，0ms 省去无效 GPU 纹理上传
-            if (!img.IsLoaded || GetUrl(img) != url || GetDecodeSize(img) != size)
+            if (GetUrl(img) != url || GetDecodeSize(img) != size || ReferenceEquals(Current(img), bmp))
                 continue;
 
-            img.Source = bmp;
-            if (size > 80 && img.IsVisible)
+            Paint(img, bmp);
+            if (size > 80 && img.IsVisible && InViewport(img))
             {
                 img.BeginAnimation(UIElement.OpacityProperty, SharedFadeInAnim);
             }

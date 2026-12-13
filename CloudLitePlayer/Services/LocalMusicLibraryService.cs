@@ -17,7 +17,7 @@ public sealed record LocalMusicImportResult(
 /// </summary>
 public sealed class LocalMusicLibraryService
 {
-    private static readonly string[] Extensions = [".mp3", ".flac", ".wav", ".ogg", ".aif", ".aiff", ".mp2", ".mp1", ".ncm"];
+    private static readonly string[] Extensions = [".mp3", ".flac", ".m4a", ".m4b", ".mp4", ".wav", ".ogg", ".aif", ".aiff", ".mp2", ".mp1", ".ncm"];
     private static readonly HashSet<string> ExtensionSet = new(Extensions, StringComparer.OrdinalIgnoreCase);
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
     private readonly string _storagePath;
@@ -27,7 +27,7 @@ public sealed class LocalMusicLibraryService
 
     /// <summary>BASS formats, BASSFLAC, and NCM containers decoded to their embedded MP3/FLAC stream.</summary>
     public static IReadOnlyList<string> SupportedExtensions { get; } = Array.AsReadOnly(Extensions);
-    public const string FileDialogFilter = "音乐文件|*.mp3;*.flac;*.wav;*.ogg;*.aif;*.aiff;*.mp2;*.mp1;*.ncm";
+    public const string FileDialogFilter = "音乐文件|*.mp3;*.flac;*.m4a;*.m4b;*.mp4;*.wav;*.ogg;*.aif;*.aiff;*.mp2;*.mp1;*.ncm";
 
     /// <param name="storagePath">JSON index file path; null uses the existing application's AppData directory.</param>
     public LocalMusicLibraryService(string? storagePath = null)
@@ -75,6 +75,54 @@ public sealed class LocalMusicLibraryService
     }
 
     /// <summary>Stable, positive nonzero identity for the same case-insensitive Windows path, across processes.</summary>
+    // The v1.2.2 index has no disc, track, date or album artist fields. Hydrate only on
+    // first browse, off the UI thread, retaining the original index until the next edit.
+    internal async Task<IReadOnlyList<TrackItem>> LoadTaggedAsync(CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await EnsureLoadedAsync(ct).ConfigureAwait(false);
+            return await Task.Run(() =>
+            {
+                foreach (var entry in _entries)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    entry.Tags ??= LocalMusicMetadataReader.TryRead(entry.Path)?.Tags;
+                }
+                return Snapshot(_entries);
+            }, ct).ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+
+    public Task<IReadOnlyList<TrackItem>> RemoveAsync(string path, CancellationToken ct = default) =>
+        RemoveManyAsync([path], ct);
+
+    public Task<IReadOnlyList<TrackItem>> RemoveManyAsync(IEnumerable<string> paths, CancellationToken ct = default) =>
+        RemoveEntriesAsync(paths.Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase), ct);
+
+    public Task<IReadOnlyList<TrackItem>> ClearAsync(CancellationToken ct = default) =>
+        RemoveEntriesAsync(null, ct);
+
+    // Mutate the index only. The playback queue, audio files and sidecars are independent.
+    private async Task<IReadOnlyList<TrackItem>> RemoveEntriesAsync(HashSet<string>? paths, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await EnsureLoadedAsync(ct).ConfigureAwait(false);
+            var next = _entries.Where(e => paths != null && !paths.Contains(e.Path)).ToList();
+            if (next.Count != _entries.Count)
+            {
+                await Task.Run(() => SaveAsync(next, ct), ct).ConfigureAwait(false);
+                _entries = next;
+            }
+            return Snapshot(_entries);
+        }
+        finally { _gate.Release(); }
+    }
+
     public static long GetStableId(string path)
     {
         var normalized = Path.GetFullPath(path).ToUpperInvariant();
@@ -112,13 +160,15 @@ public sealed class LocalMusicLibraryService
             if (saved is null || !TryNormalizeIndexedPath(saved.Path, out var path) || !seen.Add(path)) continue;
             // A disconnected drive or temporarily unavailable file must not disappear from the next
             // committed index. Validate actual bytes only for new imports; retain saved metadata here.
-            result.Add(CreateEntry(path, new LocalMusicMetadata
+            var entry = CreateEntry(path, new LocalMusicMetadata
             {
                 Title = saved.Name,
                 Artist = saved.Artists,
                 Album = saved.Album,
                 DurationMs = Math.Clamp(saved.DurationMs, 0, TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMillisecond)
-            }));
+            });
+            entry.Tags = saved.Tags;
+            result.Add(entry);
         }
         return result;
     }
@@ -167,7 +217,13 @@ public sealed class LocalMusicLibraryService
                 }
                 continue;
             }
-            if (!ExtensionSet.Contains(Path.GetExtension(path))) { skipped++; continue; }
+            string extension = Path.GetExtension(path);
+            if (!ExtensionSet.Contains(extension))
+            {
+                if (extension.ToLowerInvariant() is not (".jpg" or ".jpeg" or ".png" or ".lrc" or ".cue" or ".txt"))
+                    skipped++;
+                continue;
+            }
             if (known.Contains(path)) { encounteredFiles.Add(path); duplicates++; continue; }
             var metadata = LocalMusicMetadataReader.TryRead(path);
             if (metadata is null) { skipped++; continue; }
@@ -215,6 +271,7 @@ public sealed class LocalMusicLibraryService
         Name = string.IsNullOrWhiteSpace(metadata.Title) ? System.IO.Path.GetFileNameWithoutExtension(path) : metadata.Title.Trim(),
         Artists = string.IsNullOrWhiteSpace(metadata.Artist) ? "未知艺术家" : metadata.Artist.Trim(),
         Album = string.IsNullOrWhiteSpace(metadata.Album) ? "未知专辑" : metadata.Album.Trim(),
+        Tags = metadata.Tags,
         DurationMs = metadata.DurationMs
     };
 
@@ -223,6 +280,7 @@ public sealed class LocalMusicLibraryService
         Id = GetStableId(e.Path),
         Source = MusicSource.Local,
         LocalFilePath = e.Path,
+        LocalTags = e.Tags,
         Name = e.Name,
         Artists = e.Artists,
         PrimaryArtistName = e.Artists,
@@ -269,6 +327,7 @@ public sealed class LocalMusicLibraryService
         public string Name { get; set; } = string.Empty;
         public string Artists { get; set; } = string.Empty;
         public string Album { get; set; } = string.Empty;
+        public LocalTrackTags? Tags { get; set; }
         public long DurationMs { get; set; }
     }
 }

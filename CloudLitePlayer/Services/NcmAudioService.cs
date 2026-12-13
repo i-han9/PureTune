@@ -57,7 +57,7 @@ internal sealed class NcmAudioService : IDisposable
     }
 
     /// <summary>Returns empty tags for a valid payload whose optional metadata is absent or damaged.</summary>
-    public static LocalMusicMetadata? TryReadMetadata(string sourcePath)
+    public static LocalMusicMetadata? TryReadMetadata(string sourcePath, bool picture = false)
     {
         try
         {
@@ -65,7 +65,7 @@ internal sealed class NcmAudioService : IDisposable
             SourceStamp stamp = Stamp(path);
             using var source = OpenSource(path, asynchronous: false);
             Require(source.Length == stamp.Length, "The NCM source changed before reading.");
-            Header header = ReadHeader(source);
+            Header header = ReadHeader(source, picture);
             VerifyUnchanged(path, source, stamp);
             return header.Metadata;
         }
@@ -135,7 +135,7 @@ internal sealed class NcmAudioService : IDisposable
         FileShare.ReadWrite | FileShare.Delete, BufferSize,
         FileOptions.SequentialScan | (asynchronous ? FileOptions.Asynchronous : FileOptions.None));
 
-    private static Header ReadHeader(FileStream source)
+    private static Header ReadHeader(FileStream source, bool picture = false)
     {
         var magic = ReadBlock(source, 10);
         Require(magic.AsSpan(0, 8).SequenceEqual("CTENFDAM"u8), "Invalid NCM signature.");
@@ -161,7 +161,10 @@ internal sealed class NcmAudioService : IDisposable
         uint coverCapacity = ReadUInt32(source), imageLength = ReadUInt32(source);
         Require(imageLength <= coverCapacity, "Invalid NCM cover capacity.");
         Require(coverCapacity <= source.Length - source.Position, "The NCM cover is truncated.");
-        source.Position += coverCapacity; // The frame may reserve more bytes than the actual image occupies.
+        long imageStart = source.Position;
+        if (picture && imageLength is > 0 and <= 16 * 1024 * 1024)
+            metadata.Picture = ReadBlock(source, (int)imageLength);
+        source.Position = imageStart + coverCapacity; // The frame may reserve more bytes than the actual image occupies.
         long audioOffset = source.Position;
         string extension = DetectExtension(source, audioOffset, mask);
         return new Header(audioOffset, mask, metadata, extension);
