@@ -362,7 +362,7 @@ public partial class MainWindow : Window
         _idleHideTimer.Tick += (_, _) =>
         {
             _idleHideTimer.Stop();
-            if (_isLyricsViewOpen && !_isDraggingSlider && ShouldAutoHideImmersiveControlsNow)
+            if (_isLyricsViewOpen && !_isDraggingSlider && !IsCommentsOverlayOpen && ShouldAutoHideImmersiveControlsNow)
             {
                 SetImmersiveIdleState(true);
             }
@@ -3652,9 +3652,15 @@ public partial class MainWindow : Window
         UpdateNavIndicators();
         var subtitlePrefix = string.IsNullOrEmpty(album.ArtistName) ? album.DateText : $"{album.ArtistName} · {album.DateText}".Trim(' ', '·');
         ShowTrackView(album.Name, string.IsNullOrEmpty(subtitlePrefix) ? $"共 {album.Size} 首歌曲" : $"{subtitlePrefix} · {album.Size} 首歌曲", album.CoverUrl);
+        _currentViewingAlbum = album;
+        if (AlbumCommentsBtn != null)
+        {
+            AlbumCommentsBtn.Visibility = (isQQAlbum ? (!string.IsNullOrWhiteSpace(album.ExternalId) || album.Id > 0) : album.Id > 0)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
         if (!isQQAlbum && album.Id > 0)
         {
-            _currentViewingAlbum = album;
             UpdateCollectAlbumButtonVisual();
             CollectAlbumBtn.Visibility = Visibility.Visible;
         }
@@ -4660,6 +4666,7 @@ public partial class MainWindow : Window
         HeroActionRow.Visibility = Visibility.Visible;
         _currentViewingAlbum = null;
         if (CollectAlbumBtn != null) CollectAlbumBtn.Visibility = Visibility.Collapsed;
+        if (AlbumCommentsBtn != null) AlbumCommentsBtn.Visibility = Visibility.Collapsed;
         bool isLocal = _activeViewKey == "local_music";
         if (LocalAddFilesBtn != null) LocalAddFilesBtn.Visibility = isLocal ? Visibility.Visible : Visibility.Collapsed;
         if (LocalAddFolderBtn != null) LocalAddFolderBtn.Visibility = isLocal ? Visibility.Visible : Visibility.Collapsed;
@@ -6644,6 +6651,7 @@ public partial class MainWindow : Window
         BigTitleText.BeginAnimation(OpacityProperty, fade);
 
         _desktopLyricIndex = -1;
+        OnCommentsTrackChanged(track);
         if (_desktopLyricsWindow?.IsVisible == true)
         {
             _desktopLyricsWindow.SetLyricsList([], track);
@@ -7397,6 +7405,7 @@ public partial class MainWindow : Window
     private bool _isCoverFocusMode;
 
     private bool ShouldAutoHideImmersiveControlsNow =>
+        !IsCommentsOverlayOpen &&
         _settings.AutoHideImmersiveControls &&
         (_isCoverFocusMode ? _settings.AutoHideOnCoverFocusPage : _settings.AutoHideOnLyricsPage);
 
@@ -8807,7 +8816,7 @@ public partial class MainWindow : Window
         const int WM_ENTERSIZEMOVE = 0x0231;
         const int WM_EXITSIZEMOVE = 0x0232;
 
-        if (msg == WM_SETCURSOR && _isImmersiveCursorHidden && _isLyricsViewOpen)
+        if (msg == WM_SETCURSOR && _isImmersiveCursorHidden && _isLyricsViewOpen && !IsCommentsOverlayOpen)
         {
             // 与 PotPlayer / VLC 看视频同款 Win32 底层隐藏指针，覆盖标题栏与所有子控件，静止不闪烁
             SetCursor(IntPtr.Zero);
@@ -9079,6 +9088,7 @@ public partial class MainWindow : Window
             if (isActuallyHidden)
             {
                 MainShellGrid.Visibility = Visibility.Hidden;
+                CloseCommentsOverlay();
 
                 _playlistMemoryCache.Clear();
                 ReleaseHiddenArtistVisuals();
@@ -12704,6 +12714,12 @@ public partial class MainWindow : Window
 
         if (e.Key == Key.Escape)
         {
+            if (IsCommentsOverlayOpen)
+            {
+                CloseCommentsOverlay();
+                e.Handled = true;
+                return;
+            }
             if (_isLyricsFullscreen)
             {
                 SetLyricsFullscreen(false);
