@@ -3536,15 +3536,113 @@ public partial class MainWindow : Window
 
     private async void ArtistTopSongCard_Click(object sender, MouseButtonEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.Tag is TrackItem track)
+        // Ignore clicks that originated from hover action buttons inside the card.
+        for (var node = e.OriginalSource as DependencyObject; node != null; node = VisualTreeHelper.GetParent(node))
         {
-            _isRoamingMode = false;
-            _queueSourceName = string.IsNullOrWhiteSpace(_currentArtistName)
-                ? "歌手热门歌曲"
-                : $"{_currentArtistName} · 热门歌曲";
-            _player.SetQueueAndSelect(_currentArtistAllHotSongs, track);
-            await PlayTrackAsync(track);
+            if (node is System.Windows.Controls.Primitives.ButtonBase)
+                return;
+            if (ReferenceEquals(node, sender))
+                break;
         }
+        if (sender is FrameworkElement fe && fe.Tag is TrackItem track)
+            await PlayArtistTopSongAsync(track);
+    }
+
+    private async Task PlayArtistTopSongAsync(TrackItem track)
+    {
+        _isRoamingMode = false;
+        _queueSourceName = string.IsNullOrWhiteSpace(_currentArtistName)
+            ? "歌手热门歌曲"
+            : $"{_currentArtistName} · 热门歌曲";
+        _player.SetQueueAndSelect(_currentArtistAllHotSongs, track);
+        await PlayTrackAsync(track);
+    }
+
+    private TrackItem? _artistMenuTrack;
+    private FrameworkElement? _artistMenuAnchor;
+
+    private void ArtistTopSongCard_RightClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not TrackItem track || ArtistSongMenuPopup == null)
+            return;
+        e.Handled = true;
+
+        _artistMenuTrack = track;
+        _artistMenuAnchor = fe;
+        ArtistSongMenuTitle.Text = track.Name;
+        ArtistSongMenuSub.Text = string.IsNullOrWhiteSpace(track.Album) ? track.Artists : track.Album;
+        bool liked = track.IsLiked;
+        ArtistSongMenuLikeText.Text = liked ? "取消喜欢" : "喜欢";
+        if (Application.Current.Resources[liked ? "IconHeartFilledGeometry" : "IconHeartOutlineGeometry"] is Geometry geo)
+            ArtistSongMenuLikeIcon.Data = geo;
+        if (liked)
+            ArtistSongMenuLikeIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "ThemeAccentBrush");
+        else
+            ArtistSongMenuLikeIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "ThemeIconFill");
+
+        bool hasAlbum = track.Source == MusicSource.QQ
+            ? !string.IsNullOrWhiteSpace(track.ExternalAlbumId)
+            : (!string.IsNullOrWhiteSpace(track.Album) || track.AlbumId > 0);
+        var albumVisibility = hasAlbum ? Visibility.Visible : Visibility.Collapsed;
+        ArtistSongMenuAlbumDivider.Visibility = albumVisibility;
+        ArtistSongMenuOpenAlbumBtn.Visibility = albumVisibility;
+
+        ArtistSongMenuPopup.IsOpen = true;
+    }
+
+    private void ArtistSongMenuPopup_Closed(object? sender, EventArgs e)
+    {
+        _artistMenuTrack = null;
+        _artistMenuAnchor = null;
+    }
+
+    private async void ArtistSongMenuOpenAlbum_Click(object sender, RoutedEventArgs e)
+    {
+        var track = _artistMenuTrack;
+        ArtistSongMenuPopup.IsOpen = false;
+        if (track == null)
+            return;
+
+        if (track.Source == MusicSource.QQ && !string.IsNullOrWhiteSpace(track.ExternalAlbumId))
+        {
+            await OpenAlbumAsync(new AlbumItem
+            {
+                Source = MusicSource.QQ,
+                ExternalId = track.ExternalAlbumId,
+                Id = track.AlbumId,
+                Name = track.Album,
+                ArtistName = track.Artists,
+                CoverUrl = track.CoverUrl
+            });
+            return;
+        }
+
+        await OpenAlbumFromTrackAsync(track);
+    }
+
+    private void ArtistSongMenuPlayNext_Click(object sender, RoutedEventArgs e)
+    {
+        var track = _artistMenuTrack;
+        ArtistSongMenuPopup.IsOpen = false;
+        if (track != null)
+            RowPlayNextBtn_Click(new FrameworkElement { Tag = track }, new RoutedEventArgs());
+    }
+
+    private void ArtistSongMenuToggleLike_Click(object sender, RoutedEventArgs e)
+    {
+        var track = _artistMenuTrack;
+        ArtistSongMenuPopup.IsOpen = false;
+        if (track != null)
+            RowLikeBtn_Click(new FrameworkElement { Tag = track }, new RoutedEventArgs());
+    }
+
+    private void ArtistSongMenuAddToPlaylist_Click(object sender, RoutedEventArgs e)
+    {
+        var track = _artistMenuTrack;
+        var anchor = _artistMenuAnchor;
+        ArtistSongMenuPopup.IsOpen = false;
+        if (track != null && anchor != null)
+            OpenAddToPlaylistPopup(anchor, track);
     }
 
     private List<AlbumItem> _currentArtistAllAlbums = [];
@@ -5006,7 +5104,9 @@ public partial class MainWindow : Window
         if (!hadCurrent)
         {
             _isRoamingMode = false;
-            _queueSourceName = ViewTitleText.Text?.Trim() ?? string.Empty;
+            _queueSourceName = ArtistProfileView.Visibility == Visibility.Visible
+                ? (string.IsNullOrWhiteSpace(_currentArtistName) ? "歌手热门歌曲" : $"{_currentArtistName} · 热门歌曲")
+                : (ViewTitleText.Text?.Trim() ?? string.Empty);
             await PlayTrackAsync(track);
             ShowToast($"已开始播放《{track.Name}》");
             return;

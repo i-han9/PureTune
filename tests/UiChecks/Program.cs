@@ -48,6 +48,7 @@ internal static class Program
             Run(nameof(CheckTrackChanges), CheckTrackChanges);
             Run(nameof(CheckZeroTrackChanges), CheckZeroTrackChanges);
             Run(nameof(CheckPlaybackOrderChanged), CheckPlaybackOrderChanged);
+            Run(nameof(CheckArtistTopSongsActions), CheckArtistTopSongsActions);
             if (failures != 0)
             {
                 Console.Error.WriteLine($"UI checks failed ({failures} groups, {_checks} assertions passed).");
@@ -310,6 +311,38 @@ internal static class Program
             Set(player, "_playWhenReady", false);
         }
         Console.WriteLine("PASS real MainWindow reconnect: pending intent, backoff pause, seek cancellation and new position; no music HTTP");
+    }
+
+    private static void CheckArtistTopSongsActions(WindowFixture fixture)
+    {
+        var window = fixture.Window;
+        var grid = fixture.Control<ItemsControl>("ArtistTopSongsGrid");
+        Check(grid.ItemTemplate != null, "artist top songs grid defines a DataTemplate");
+        var popup = fixture.Control<System.Windows.Controls.Primitives.Popup>("ArtistSongMenuPopup");
+        Check(popup != null, "themed artist song menu popup exists in XAML");
+        grid.ItemsSource = new[] { Track(MusicSource.Netease, 901, "Top One") };
+        grid.Measure(new Size(640, 220));
+        grid.Arrange(new Rect(0, 0, 640, 220));
+        grid.UpdateLayout();
+        var container = grid.ItemContainerGenerator.ContainerFromIndex(0) as FrameworkElement;
+        Check(container != null, "artist top song card materializes cleanly");
+        var card = System.Windows.Media.VisualTreeHelper.GetChildrenCount(container!) > 0
+            ? System.Windows.Media.VisualTreeHelper.GetChild(container!, 0) as Border
+            : null;
+        Check(card != null && card.Name == "ArtistTopCard", "ArtistTopCard visual exists inside template");
+        var rightClick = new System.Windows.Input.MouseButtonEventArgs(
+            System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Right)
+        {
+            RoutedEvent = UIElement.MouseRightButtonUpEvent,
+            Source = card
+        };
+        card!.RaiseEvent(rightClick);
+        Check(rightClick.Handled &&
+              fixture.Control<TextBlock>("ArtistSongMenuTitle").Text == "Top One" &&
+              fixture.Control<Button>("ArtistSongMenuOpenAlbumBtn").Visibility == Visibility.Visible,
+            "right-click hookup populates artist song menu title and shows view-album");
+        popup!.IsOpen = false;
+        Console.WriteLine("PASS ArtistTopSongsGrid: template loads, card materializes, right-click hookup populates themed popup");
     }
 
     private static void PumpUntil(Func<bool> completed)
