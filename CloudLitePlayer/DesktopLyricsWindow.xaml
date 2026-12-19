@@ -1,5 +1,6 @@
 <Window x:Class="CloudLitePlayer.DesktopLyricsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:local="clr-namespace:CloudLitePlayer"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="PureTune 桌面歌词"
         Width="460" Height="360"
@@ -266,9 +267,19 @@
                                                        Foreground="#FFFFFFFF"
                                                        TextWrapping="Wrap"
                                                        LineHeight="{Binding MainLineHeight}">
-                                                <TextBlock.Effect>
-                                                    <DropShadowEffect Color="#000000" BlurRadius="8" ShadowDepth="1.4" Direction="270" Opacity="0.90"/>
-                                                </TextBlock.Effect>
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Style.Triggers>
+                                                            <Trigger Property="local:LyricViewport.Near" Value="True">
+                                                                <Setter Property="Effect">
+                                                                    <Setter.Value>
+                                                                        <DropShadowEffect Color="#000000" BlurRadius="8" ShadowDepth="1.4" Direction="270" Opacity="0.90"/>
+                                                                    </Setter.Value>
+                                                                </Setter>
+                                                            </Trigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
                                             </TextBlock>
                                             <TextBlock Text="{Binding Translation}"
                                                        FontFamily="Segoe UI, Microsoft YaHei UI"
@@ -278,9 +289,19 @@
                                                        TextWrapping="Wrap"
                                                        Margin="0,3,0,0"
                                                        Visibility="{Binding ShouldShowTranslation, Converter={StaticResource BoolToVis}}">
-                                                <TextBlock.Effect>
-                                                    <DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="1" Direction="270" Opacity="0.86"/>
-                                                </TextBlock.Effect>
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Style.Triggers>
+                                                            <Trigger Property="local:LyricViewport.Near" Value="True">
+                                                                <Setter Property="Effect">
+                                                                    <Setter.Value>
+                                                                        <DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="1" Direction="270" Opacity="0.86"/>
+                                                                    </Setter.Value>
+                                                                </Setter>
+                                                            </Trigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
                                             </TextBlock>
                                         </StackPanel>
                                     </DataTemplate>

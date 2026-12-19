@@ -135,6 +135,8 @@
         <!-- Track ListBoxItem Style -->
         <Style x:Key="TrackListItemStyle" TargetType="ListBoxItem">
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Height" Value="50"/>
             <Setter Property="Padding" Value="0"/>
             <Setter Property="Margin" Value="0,1"/>
             <Setter Property="Background" Value="Transparent"/>
@@ -3604,24 +3606,30 @@
                     <Grid.RenderTransform>
                         <TranslateTransform x:Name="ImmersiveLyricsTranslate" X="0"/>
                     </Grid.RenderTransform>
-                    <ScrollViewer x:Name="LyricsScrollViewer"
+                    <ScrollViewer x:Name="LyricsScrollViewer" MaxHeight="860" VerticalAlignment="Center"
+                                  SizeChanged="LyricsViewport_SizeChanged"
                                   VerticalScrollBarVisibility="Hidden"
                                   HorizontalScrollBarVisibility="Disabled"
                                   PreviewMouseWheel="LyricsScrollViewer_PreviewMouseWheel">
+                        <ScrollViewer.OpacityMask>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#00000000" Offset="0"/>
+                                <GradientStop Color="#FF000000" Offset="0.14"/>
+                                <GradientStop Color="#FF000000" Offset="0.82"/>
+                                <GradientStop Color="#00000000" Offset="1"/>
+                            </LinearGradientBrush>
+                        </ScrollViewer.OpacityMask>
                         <StackPanel x:Name="LyricsContentPanel">
-                            <StackPanel.RenderTransform>
-                                <TranslateTransform x:Name="LyricsScrollTranslate" Y="0"/>
-                            </StackPanel.RenderTransform>
-                            <Border Height="220"/>
+                            <Border x:Name="LyricTopSpace" Height="260"/>
                             <ItemsControl x:Name="LyricsItemsControl" TextOptions.TextFormattingMode="Ideal">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border x:Name="LyricItemBorder" Margin="0,9" Padding="12,6" CornerRadius="10" Cursor="Hand"
+                                        <Border x:Name="LyricItemBorder" Margin="0,14" Padding="14,8" CornerRadius="10" Cursor="Hand"
                                                 RenderTransformOrigin="0,0.5"
                                                 MouseLeftButtonUp="LyricLine_Click" Tag="{Binding}">
                                             <Border.RenderTransform>
                                                 <TransformGroup>
-                                                    <ScaleTransform ScaleX="0.86" ScaleY="0.86"/>
+                                                    <ScaleTransform ScaleX="0.90" ScaleY="0.90"/>
                                                     <TranslateTransform Y="0"/>
                                                 </TransformGroup>
                                             </Border.RenderTransform>
@@ -3636,9 +3644,10 @@
                                                 </Style>
                                             </Border.Style>
                                             <!-- Inner StackPanel holds cached BlurEffect; outer Border scales & translates the pre-baked GPU texture at 0 shader cost! -->
-                                            <StackPanel x:Name="LyricRowStack" Opacity="{Binding LineOpacity}" SnapsToDevicePixels="True">
+                                            <StackPanel x:Name="LyricRowStack" SnapsToDevicePixels="True">
                                                 <StackPanel.Style>
                                                     <Style TargetType="StackPanel">
+                                                        <Setter Property="Opacity" Value="{Binding LineOpacity}"/>
                                                         <Setter Property="Effect">
                                                             <Setter.Value>
                                                                 <BlurEffect Radius="{Binding BlurRadius}" RenderingBias="Performance"/>
@@ -3650,6 +3659,19 @@
                                                             </Setter.Value>
                                                         </Setter>
                                                         <Style.Triggers>
+                                                            <MultiTrigger>
+                                                                <MultiTrigger.Conditions>
+                                                                    <Condition Property="local:LyricViewport.Near" Value="True"/>
+                                                                    <Condition Property="local:LyricViewport.Browsing" Value="True"/>
+                                                                </MultiTrigger.Conditions>
+                                                                <Setter Property="Effect" Value="{x:Null}"/>
+                                                                <Setter Property="CacheMode" Value="{x:Null}"/>
+                                                                <Setter Property="Opacity" Value="0.94"/>
+                                                            </MultiTrigger>
+                                                            <Trigger Property="local:LyricViewport.Near" Value="False">
+                                                                <Setter Property="Effect" Value="{x:Null}"/>
+                                                                <Setter Property="CacheMode" Value="{x:Null}"/>
+                                                            </Trigger>
                                                             <DataTrigger Binding="{Binding BlurRadius}" Value="0">
                                                                 <Setter Property="Effect" Value="{x:Null}"/>
                                                                 <Setter Property="CacheMode" Value="{x:Null}"/>
@@ -3662,20 +3684,20 @@
                                                         </Style.Triggers>
                                                     </Style>
                                                 </StackPanel.Style>
-                                                <TextBlock x:Name="LyricMainText" Text="{Binding Text}" TextWrapping="Wrap" LineHeight="34"
-                                                           FontSize="24.5" FontWeight="Bold" Foreground="#FFFFFFFF"/>
-                                                <TextBlock Text="{Binding Romaji}" TextWrapping="Wrap" Margin="0,2,0,0"
-                                                           FontSize="13.5" FontWeight="Normal" Foreground="#A6FFFFFF"
+                                                <TextBlock x:Name="LyricMainText" Text="{Binding Text}" TextWrapping="Wrap" LineHeight="39"
+                                                           FontSize="29.5" FontWeight="Bold" Foreground="#FFFFFFFF"/>
+                                                <TextBlock Text="{Binding Romaji}" TextWrapping="Wrap" Margin="0,3,0,0"
+                                                           FontSize="14" FontWeight="Normal" Foreground="#A6FFFFFF"
                                                            Visibility="{Binding DisplayRomaji, Converter={StaticResource BoolToVis}}"/>
-                                                <TextBlock Text="{Binding Translation}" TextWrapping="Wrap" Margin="0,3,0,0"
-                                                           FontSize="15" FontWeight="Normal" Foreground="#CCFFFFFF"
+                                                <TextBlock Text="{Binding Translation}" TextWrapping="Wrap" Margin="0,5,0,0" LineHeight="23"
+                                                           FontSize="16" FontWeight="Normal" Foreground="#CCFFFFFF"
                                                            Visibility="{Binding DisplayTranslation, Converter={StaticResource BoolToVis}}"/>
                                             </StackPanel>
                                         </Border>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                            <Border Height="260"/>
+                            <Border x:Name="LyricBottomSpace" Height="360"/>
                         </StackPanel>
                     </ScrollViewer>
 
@@ -3940,11 +3962,11 @@
                             <StackPanel VerticalAlignment="Center">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <Border Background="{DynamicResource ThemeAccentBrush}" CornerRadius="6" Padding="7,2" Margin="0,0,8,0" VerticalAlignment="Center">
-                                        <TextBlock Text="v1.2.3" FontSize="11" FontWeight="Bold" Foreground="White"/>
+                                        <TextBlock Text="v1.2.4" FontSize="11" FontWeight="Bold" Foreground="White"/>
                                     </Border>
                                     <TextBlock Text="PureTune 更新说明" FontSize="19" FontWeight="Bold" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center"/>
                                 </StackPanel>
-                                <TextBlock Text="深色玻璃精修、多任务预览与交互优化" FontSize="11.5"
+                                <TextBlock Text="流体弹簧歌词、双平台登录稳健性与性能精修" FontSize="11.5"
                                            Foreground="{DynamicResource ThemeTextSecondary}" Margin="0,4,0,0"/>
                             </StackPanel>
                             <Button x:Name="WhatsNewCloseBtn" Content="✕" HorizontalAlignment="Right" VerticalAlignment="Top" Width="32" Height="32" FontSize="13"
@@ -3958,14 +3980,14 @@
                             <Border Background="{DynamicResource ThemeSettingsCardBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}"
                                     BorderThickness="1" CornerRadius="16" Padding="16,14">
                                 <StackPanel>
-                                    <TextBlock Text="· 深色玻璃光影与圆角抗锯齿精修" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="为「纯粹极黑」「石墨深灰」与深色动态主题精调烟熏玻璃与纯中性垂直发丝高光，消除播放栏泛白与圆角毛刺，并修复搜索框字高与光标压字问题。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
+                                    <TextBlock Text="· 流体弹簧歌词与流畅交互精修" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="重做沉浸歌词页弹簧物理滚动与居中锚点，逐词高亮更自然；修复歌单滚动行抖动，新增「高透水晶玻璃」开关并优化标准玻璃可读性。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
 
-                                    <TextBlock Text="· 多任务预览与 Windows 控制中心修复" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="恢复 Alt+Tab / Win+Tab 原生窗口比例与完整画面（保留任务栏底栏切歌按钮）；修复控制中心显示“未知应用”，便携版自动补建并同步开始菜单入口。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
+                                    <TextBlock Text="· 双平台登录长效稳健与音频播放修复" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="网易云支持 SVIP 识别、弱网保活重试、风控备用「Cookie 登录」及 TUN/IPv6/代理音频直链修复；QQ 音乐支持登录态自动续期与官方雷达心动模式，严格双平台隔离。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
 
-                                    <TextBlock Text="· 切歌信息与窄栏歌单完善" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="切歌时同步更新歌名、歌手和封面避免旧封面覆盖；收起侧边栏后完整保留已展开的自建歌单、收藏歌单和专辑封面及选中高亮，支持上下滚动直接切换。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,12"/>
+                                    <TextBlock Text="· 歌单精准同步、全局播放模式与更新加速" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="修复歌单缓存全量比对、QQ 喜欢歌单按账号隔离与网易云云盘曲目真实信息显示；全局播放模式与心动模式独立记忆，优化国内镜像更新下载与后台性能。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,12"/>
 
                                     <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,0,0,10"/>
 
@@ -4013,7 +4035,7 @@
                                            Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center"/>
                                 <Border Background="{DynamicResource ThemeAccentSoftBrush}" CornerRadius="8"
                                         Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
-                                    <TextBlock x:Name="UpdateOverlayVersionText" Text="v1.2.3" FontSize="11.5" FontWeight="SemiBold"
+                                    <TextBlock x:Name="UpdateOverlayVersionText" Text="v1.2.4" FontSize="11.5" FontWeight="SemiBold"
                                                Foreground="{DynamicResource ThemeAccentBrush}"/>
                                 </Border>
                             </StackPanel>
@@ -4300,6 +4322,16 @@
                                             <TextBlock x:Name="GlassOpacityValueText" Text="100%" FontSize="11" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource ThemeTextPrimary}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock Text="高透水晶玻璃" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                            <TextBlock Text="开启后呈现更清透的微亮水晶折射感；关闭则保持稳重雾面、文字更清晰" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="ChkCrystalGlassMode" HorizontalAlignment="Right" IsChecked="False"
+                                                  Style="{StaticResource MinimalToggleSwitchStyle}"
+                                                  Checked="CrystalGlassMode_Changed" Unchecked="CrystalGlassMode_Changed"/>
                                     </Grid>
 
                                     <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,0,0,10"/>
@@ -4621,7 +4653,7 @@
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                                            <TextBlock x:Name="CheckUpdateTitleText" Text="检查软件更新（当前 v1.2.3）" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                            <TextBlock x:Name="CheckUpdateTitleText" Text="检查软件更新（当前 v1.2.4）" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}"/>
                                             <TextBlock x:Name="CheckUpdateStatusText" Text="从 GitHub 仓库（i-han9/PureTune）检查并下载最新版本" FontSize="11"
                                                        Foreground="{DynamicResource ThemeTextSecondary}" TextTrimming="CharacterEllipsis"/>
                                         </StackPanel>
@@ -4673,7 +4705,7 @@
                             <TextBlock Text="关于 PureTune" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextSecondary}" Margin="4,0,0,8"/>
                             <Border Background="{DynamicResource ThemeSettingsCardBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1" CornerRadius="16" Padding="14" Margin="0,0,0,4">
                                 <StackPanel>
-                                    <TextBlock Text="PureTune v1.2.3 · .NET 10 Native WPF · BASS Gapless Engine" FontSize="11.5"
+                                    <TextBlock Text="PureTune v1.2.4 · .NET 10 Native WPF · BASS Gapless Engine" FontSize="11.5"
                                                Foreground="{DynamicResource ThemeTextSecondary}" Opacity="0.82" Margin="0,0,0,10"/>
                                     <Grid>
                                         <Button HorizontalAlignment="Left" Padding="8,4" ToolTip="点击复制 QQ 交流群号：1137872891"
@@ -5063,7 +5095,18 @@
                         </StackPanel>
                     </Border>
 
-                    <Border Grid.Row="2" Width="210" Height="210" Background="White" CornerRadius="14" Padding="12"
+                    <!-- 网易云音乐登录方式切换：扫码登录 / Cookie 登录 -->
+                    <Border x:Name="NeteaseLoginModeBar" Grid.Row="1" Visibility="Collapsed" Margin="0,2,0,10"
+                            Background="#1AFFFFFF" CornerRadius="10" Padding="3" HorizontalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="LoginModeNeteaseQrBtn" Content="扫码登录" Width="116" Height="28" FontSize="12.5" FontWeight="SemiBold"
+                                    Foreground="White" Background="#FFFA2D48" Style="{StaticResource IconButtonStyle}" Click="LoginModeNeteaseQr_Click"/>
+                            <Button x:Name="LoginModeNeteaseCookieBtn" Content="Cookie 登录" Width="116" Height="28" FontSize="12.5" FontWeight="SemiBold"
+                                    Foreground="#B8FFFFFF" Background="Transparent" Margin="4,0,0,0" Style="{StaticResource IconButtonStyle}" Click="LoginModeNeteaseCookie_Click"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border x:Name="LoginQrContainer" Grid.Row="2" Width="210" Height="210" Background="White" CornerRadius="14" Padding="12"
                             HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Grid>
                             <Image x:Name="LoginQrImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor"/>
@@ -5074,8 +5117,23 @@
                         </Grid>
                     </Border>
 
+                    <!-- 网易云 Cookie 备用登录视图 -->
+                    <StackPanel x:Name="LoginCookiePanel" Grid.Row="2" Visibility="Collapsed" VerticalAlignment="Center" Margin="2,4">
+                        <TextBlock Text="1. 在浏览器登录 music.163.com，按 F12 打开开发者工具&#x0a;2. 在「应用 → Cookie」中复制 MUSIC_U（或整段 Cookie）"
+                                   Foreground="#A0A0B0" FontSize="11.5" LineHeight="18" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                        <Border Background="#18FFFFFF" BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="10" Padding="2">
+                            <TextBox x:Name="NeteaseCookieInputBox" Height="116" AcceptsReturn="True" TextWrapping="Wrap"
+                                     VerticalScrollBarVisibility="Auto" Background="Transparent" BorderThickness="0"
+                                     Foreground="#F5F5F7" CaretBrush="#FFFA2D48" FontSize="11.5" Padding="8,6"
+                                     FontFamily="Consolas, Microsoft YaHei UI"/>
+                        </Border>
+                        <Button x:Name="NeteaseCookieSubmitBtn" Content="验证并登录" Height="34" Margin="0,12,0,0"
+                                Style="{StaticResource AccentButtonStyle}" FontSize="13" FontWeight="SemiBold"
+                                Click="NeteaseCookieSubmit_Click"/>
+                    </StackPanel>
+
                     <TextBlock x:Name="LoginStatusText" Grid.Row="3" Text="正在获取二维码..."
-                               Foreground="#B0B0BE" FontSize="13" TextAlignment="Center" Margin="0,10,0,8"/>
+                               Foreground="#B0B0BE" FontSize="13" TextAlignment="Center" Margin="0,10,0,8" TextWrapping="Wrap"/>
 
                     <TextBlock x:Name="LoginHintText" Grid.Row="4" Text=""
                                Foreground="#6E6E7E" FontSize="12" TextAlignment="Center" TextWrapping="Wrap"/>
@@ -5144,9 +5202,13 @@
                              VirtualizingPanel.VirtualizationMode="Recycling"
                              VirtualizingPanel.ScrollUnit="Pixel"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                             ItemContainerStyle="{StaticResource TrackListItemStyle}"
                              MouseLeftButtonUp="QueueListBox_Click"
                              MouseDoubleClick="QueueListBox_DoubleClick">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem" BasedOn="{StaticResource TrackListItemStyle}">
+                                <Setter Property="Height" Value="54"/>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Grid Margin="2,3">

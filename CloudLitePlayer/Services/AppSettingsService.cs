@@ -7,7 +7,7 @@ namespace CloudLitePlayer.Services;
 
 public class AppSettings
 {
-    public const string CurrentAppVersion = "1.2.3";
+    public const string CurrentAppVersion = "1.2.4";
 
     public string LastSeenVersion { get; set; } = string.Empty;
     // RosePaper (默认绯红浅白), Porcelain, WarmSand, Carbon, PureBlack, Dynamic
@@ -19,6 +19,8 @@ public class AppSettings
     public bool GlassQualityUserCustomized { get; set; } = false;
     // 毛玻璃遮罩不透明度系数（0.20 ~ 1.00，默认 1.00）
     public double GlassOpacity { get; set; } = 1.0;
+    // 高透水晶玻璃开关：开启后大幅提升玻璃通透度，关闭则保持稳重高对比雾面（默认关闭）
+    public bool CrystalGlassMode { get; set; } = false;
     // 是否将当前播放歌曲的封面氛围色模糊透出到主页背景与玻璃面板（默认开启）
     public bool CoverAmbientOnHome { get; set; } = true;
     public bool EnableAmbientMotion { get; set; } = true;
@@ -87,6 +89,8 @@ public class SavedTrackSnapshot
 {
     public long Id { get; set; }
     public long CloudSongId { get; set; }
+    public bool IsSyntheticQqId { get; set; }
+    public bool HasCloudCatalogMatch { get; set; }
     public MusicSource Source { get; set; } = MusicSource.Netease;
     public string ExternalId { get; set; } = string.Empty;
     public string MediaMid { get; set; } = string.Empty;
@@ -108,6 +112,8 @@ public class SavedTrackSnapshot
     {
         Id = t.Id,
         CloudSongId = t.CloudSongId,
+        IsSyntheticQqId = t.IsSyntheticQqId,
+        HasCloudCatalogMatch = t.HasCloudCatalogMatch,
         Source = t.Source,
         ExternalId = t.ExternalId,
         MediaMid = t.MediaMid,
@@ -128,6 +134,8 @@ public class SavedTrackSnapshot
     {
         Id = Id,
         CloudSongId = CloudSongId,
+        IsSyntheticQqId = IsSyntheticQqId,
+        HasCloudCatalogMatch = HasCloudCatalogMatch,
         Source = Source,
         ExternalId = ExternalId,
         MediaMid = MediaMid,
@@ -147,6 +155,7 @@ public class SavedTrackSnapshot
 
 public class SavedQueueSnapshot
 {
+    public long LikedPlaylistId { get; set; }
     public string SourceName { get; set; } = string.Empty;
     public List<SavedTrackSnapshot> Tracks { get; set; } = [];
 }
@@ -300,7 +309,7 @@ public static class AppSettingsService
         "CloudLitePlayer",
         "last_queue.json");
 
-    public static void SaveLastQueue(string sourceName, IReadOnlyList<TrackItem> queue, long activeTrackId)
+    public static void SaveLastQueue(string sourceName, IReadOnlyList<TrackItem> queue, long activeTrackId, long likedPlaylistId = 0)
     {
         try
         {
@@ -328,6 +337,7 @@ public static class AppSettingsService
 
             var payload = new SavedQueueSnapshot
             {
+                LikedPlaylistId = likedPlaylistId,
                 SourceName = sourceName ?? string.Empty,
                 Tracks = list
             };
@@ -340,21 +350,21 @@ public static class AppSettingsService
         catch { }
     }
 
-    public static (string SourceName, List<TrackItem> Tracks) LoadLastQueue()
+    public static (string SourceName, List<TrackItem> Tracks, long LikedPlaylistId) LoadLastQueue()
     {
         try
         {
             if (!File.Exists(LastQueuePath))
-                return (string.Empty, []);
+                return (string.Empty, [], 0);
             var json = File.ReadAllText(LastQueuePath);
             var payload = JsonSerializer.Deserialize<SavedQueueSnapshot>(json);
             if (payload?.Tracks == null || payload.Tracks.Count == 0)
-                return (string.Empty, []);
-            return (payload.SourceName ?? string.Empty, payload.Tracks.Select(t => t.ToTrackItem()).ToList());
+                return (string.Empty, [], 0);
+            return (payload.SourceName ?? string.Empty, payload.Tracks.Select(t => t.ToTrackItem()).ToList(), payload.LikedPlaylistId);
         }
         catch
         {
-            return (string.Empty, []);
+            return (string.Empty, [], 0);
         }
     }
 

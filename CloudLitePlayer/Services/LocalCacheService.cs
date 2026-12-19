@@ -14,6 +14,7 @@ public class StartupCacheData
     public List<long> LikedSongIds { get; set; } = [];
     public TrackItem? LastPlayedTrack { get; set; }
     public List<TrackItem> LastQueue { get; set; } = [];
+    public long LastLikedPlaylistId { get; set; }
     public string LastQueueSourceName { get; set; } = string.Empty;
 }
 
