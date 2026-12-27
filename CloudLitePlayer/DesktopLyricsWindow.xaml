@@ -290,7 +290,7 @@
                                                     </Style.Triggers>
                                                 </Style>
                                             </StackPanel.Style>
-                                            <TextBlock Text="{Binding Text}"
+                                            <TextBlock x:Name="DesktopLineText" Text="{Binding Text}"
                                                        FontFamily="Segoe UI, Microsoft YaHei UI"
                                                        FontSize="{Binding MainFontSize}"
                                                        FontWeight="Bold"
@@ -394,6 +394,10 @@
                         <StackPanel.Effect>
                             <DropShadowEffect Color="#000000" BlurRadius="10" ShadowDepth="1.5" Direction="270" Opacity="0.74"/>
                         </StackPanel.Effect>
+                        <Viewbox x:Name="GameLyricPanel" Visibility="Collapsed" StretchDirection="DownOnly">
+                            <TextBlock x:Name="GameLyricText" Foreground="White" FontWeight="Bold"
+                                       FontSize="{Binding FontSize, ElementName=MainLyricText}" TextWrapping="NoWrap"/>
+                        </Viewbox>
                         <TextBlock x:Name="MainLyricText"
                                    Text="PureTune"
                                    FontFamily="Segoe UI, Microsoft YaHei UI"

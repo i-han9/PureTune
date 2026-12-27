@@ -3481,6 +3481,28 @@
                                 </Grid>
                             </Button>
 
+                            <Button x:Name="MiniDesktopLyricsButton" Width="30" Height="30" Margin="1,0"
+                                    Style="{StaticResource IconButtonStyle}" Click="DesktopLyricsToggleBtn_Click"
+                                    ToolTip="桌面歌词 · 右键设置" AutomationProperties.HelpText="右键选择逐字模式或游戏静态">
+                                <Button.ContextMenu>
+                                    <ContextMenu Opened="DesktopModes_Opened">
+                                        <MenuItem Header="整句显示" Tag="Line" IsCheckable="True" Click="DesktopMode_Click"/>
+                                        <MenuItem Header="跟随主歌词逐字开关" Tag="Follow" IsCheckable="True" Click="DesktopMode_Click"/>
+                                        <MenuItem Header="智能逐字" Tag="Smart" IsCheckable="True" Click="DesktopMode_Click"/>
+                                        <MenuItem Header="仅真实逐字" Tag="Timed" IsCheckable="True" Click="DesktopMode_Click"/>
+                                        <Separator/>
+                                        <MenuItem Header="游戏静态" Tag="Game" IsCheckable="True" Click="DesktopMode_Click"
+                                                  ToolTip="单行置顶并穿透鼠标，关闭动画和逐字。无边框全屏可用，独占全屏可能不可见。"/>
+                                    </ContextMenu>
+                                </Button.ContextMenu>
+                                <Viewbox Width="16" Height="16">
+                                    <Canvas Width="24" Height="24">
+                                        <Path x:Name="DesktopLyricsGlyph" Stroke="{DynamicResource ThemeIconFill}" StrokeThickness="1.9"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                              Data="M5,4 H19 Q22,4 22,7 V17 Q22,20 19,20 H5 Q2,20 2,17 V7 Q2,4 5,4 Z M6,10 H10 M14,10 H18 M6,15 H15"/>
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
                             <Button x:Name="QueueBtn" Width="32" Height="30" Margin="1,0,0,0"
                                     ToolTip="待播清单 / 播放队列" Style="{StaticResource IconButtonStyle}" Click="QueueBtn_Click">
                                 <Viewbox Width="15" Height="15">

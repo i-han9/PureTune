@@ -7786,6 +7786,7 @@ public partial class MainWindow : Window
     private void WordByWordLyricsBtn_Click(object sender, RoutedEventArgs e)
     {
         _settings.EnableWordByWordLyrics = !_settings.EnableWordByWordLyrics;
+        UpdateDesktopLyricPosition(_player.Position);
         if (ChkWordByWordLyrics != null)
         {
             bool prevInit = _initializingSettings;
@@ -10314,10 +10315,15 @@ public partial class MainWindow : Window
 
     private void UpdateDesktopLyricsToggleVisual()
     {
-        if (DesktopLyricsToggleBtn == null || DesktopLyricsToggleBtnText == null)
+        if (DesktopLyricsToggleBtn == null || DesktopLyricsToggleBtnText == null || DesktopLyricsGlyph == null)
             return;
 
         bool on = IsDesktopLyricsEnabled;
+        string action = on ? "关闭桌面歌词" : "开启桌面歌词";
+        MiniDesktopLyricsButton.ToolTip = action + (_settings.DesktopLyricsGameMode ? " · 游戏静态" : "") + " · 右键设置";
+        System.Windows.Automation.AutomationProperties.SetName(MiniDesktopLyricsButton, action);
+        System.Windows.Automation.AutomationProperties.SetItemStatus(MiniDesktopLyricsButton, on ? "已开启" : "已关闭");
+        DesktopLyricsGlyph.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, on ? "ThemeAccentBrush" : "ThemeIconFill");
         DesktopLyricsToggleBtnText.Text = on ? "桌面歌词 · 开" : "桌面歌词 · 关";
         if (on)
         {
@@ -10336,7 +10342,7 @@ public partial class MainWindow : Window
 
         if (DesktopLyricsLockBtn != null && DesktopLyricsLockBtnText != null)
         {
-            DesktopLyricsLockBtn.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            DesktopLyricsLockBtn.Visibility = on && !_settings.DesktopLyricsGameMode ? Visibility.Visible : Visibility.Collapsed;
             bool lockOn = _settings.DesktopLyricsClickThrough;
             DesktopLyricsLockBtnText.Text = lockOn ? "鼠标穿透 · 开" : "鼠标穿透 · 关";
             if (lockOn)
@@ -10413,6 +10419,18 @@ public partial class MainWindow : Window
             };
         }
 
+        ApplyDesktopLyricsConfig();
+        if (_lyrics.Count == 0 && _player.CurrentTrack is TrackItem curTrack)
+            _ = LoadLyricsAsync(curTrack, _playTrackCts?.Token ?? CancellationToken.None);
+
+        _desktopLyricsWindow.Show();
+        _desktopLyricsWindow.EnsureTopmostNoActivate();
+        SyncDesktopLyricsContent(reloadList: true);
+    }
+
+    private void ApplyDesktopLyricsConfig()
+    {
+        if (_desktopLyricsWindow == null) return;
         _desktopLyricsWindow.ApplySavedConfig(
             _settings.DesktopLyricsStyle,
             _settings.DesktopLyricsFontSize,
@@ -10425,16 +10443,35 @@ public partial class MainWindow : Window
             _settings.DesktopLyricsLeft,
             _settings.DesktopLyricsTop,
             _settings.ShowLyricsTranslation,
-            _settings.DesktopLyricsClickThrough);
+            _settings.DesktopLyricsClickThrough,
+            _settings.DesktopLyricsGameMode);
 
         _desktopLyricsWindow.SetTopmost(_settings.DesktopLyricsTopmost);
         _desktopLyricsWindow.SetPlayState(_player.IsPlaying);
-        if (_lyrics.Count == 0 && _player.CurrentTrack is TrackItem curTrack)
-            _ = LoadLyricsAsync(curTrack, _playTrackCts?.Token ?? CancellationToken.None);
+    }
 
-        _desktopLyricsWindow.Show();
-        _desktopLyricsWindow.EnsureTopmostNoActivate();
-        SyncDesktopLyricsContent(reloadList: true);
+    private void DesktopModes_Opened(object sender, RoutedEventArgs e)
+    {
+        foreach (var item in ((ContextMenu)sender).Items.OfType<MenuItem>())
+        {
+            bool game = item.Tag as string == "Game";
+            item.IsChecked = game ? _settings.DesktopLyricsGameMode : item.Tag as string == _settings.DesktopLyricsWords;
+            item.IsEnabled = game || !_settings.DesktopLyricsGameMode;
+        }
+    }
+
+    private void DesktopMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: string mode } item) return;
+        if (mode == "Game") _settings.DesktopLyricsGameMode = item.IsChecked;
+        else _settings.DesktopLyricsWords = mode;
+        AppSettingsService.SaveAsync(_settings);
+        if (_desktopLyricsWindow?.IsVisible == true)
+        {
+            if (mode == "Game") ApplyDesktopLyricsConfig();
+            SyncDesktopLyricsContent(reloadList: mode == "Game");
+        }
+        UpdateDesktopLyricsToggleVisual();
     }
 
     private void HideDesktopLyricsWindow()
@@ -10477,11 +10514,13 @@ public partial class MainWindow : Window
 
         int newIndex = FindLyricIndex(pos, _desktopLyricIndex);
 
-        if (newIndex == _desktopLyricIndex)
-            return;
-
-        _desktopLyricIndex = newIndex;
-        _desktopLyricsWindow.UpdateActiveLine(newIndex, newIndex >= 0 ? _lyrics[newIndex] : null);
+        var line = newIndex >= 0 ? _lyrics[newIndex] : null;
+        if (newIndex != _desktopLyricIndex)
+        {
+            _desktopLyricIndex = newIndex;
+            _desktopLyricsWindow.UpdateActiveLine(newIndex, line);
+        }
+        _desktopLyricsWindow.UpdateWords(line, pos, _settings.DesktopLyricsWords, _settings.EnableWordByWordLyrics);
     }
 
     private void SyncSidebarPlaylistGroups()
@@ -12484,6 +12523,7 @@ public partial class MainWindow : Window
         if (ChkWordByWordLyrics != null)
         {
             _settings.EnableWordByWordLyrics = ChkWordByWordLyrics.IsChecked == true;
+        UpdateDesktopLyricPosition(_player.Position);
             UpdateWordByWordButtonVisual();
             if (_settings.EnableWordByWordLyrics && _isLyricsViewOpen)
             {

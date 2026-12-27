@@ -117,6 +117,8 @@ public class AppSettings
     // 桌面歌词是否全局置顶（关闭后不会全局覆盖其他窗口或游戏）
     public bool DesktopLyricsTopmost { get; set; } = true;
     // "Immersive"（歌词页滚动多行模式）或 "Classic"（传统单行模式）
+    public string DesktopLyricsWords { get; set; } = "Line";
+    public bool DesktopLyricsGameMode { get; set; }
     public string DesktopLyricsStyle { get; set; } = "Immersive";
     public double DesktopLyricsFontSize { get; set; } = 26.0;
     public double DesktopLyricsImmersiveFontSize { get; set; } = 22.0;
