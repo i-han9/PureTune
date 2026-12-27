@@ -216,6 +216,7 @@ public partial class MainWindow : Window
     private long _heartbeatLastSeedSongId;
     private bool _isFetchingHeartbeatBatch;
     private List<LyricLine> _lyrics = [];
+    private TimeSpan[] _lyricCues = [];
     private bool _lyricsBound;
     private (MusicSource Source, long Id)? _lastUiTrack;
     private readonly Dictionary<string, List<TrackItem>> _playlistMemoryCache = new();
@@ -6467,6 +6468,7 @@ public partial class MainWindow : Window
             {
                 UnbindMainLyrics();
                 _lyrics = [];
+                _lyricCues = [];
                 _breaks = [];
                 BreathDots.Visibility = Visibility.Collapsed;
                 OpenLyricsView_Click(this, new RoutedEventArgs());
@@ -7232,6 +7234,7 @@ public partial class MainWindow : Window
             line.ShowRomaji = _settings.ShowLyricsRomaji;
         }
         _lyrics = lines;
+        _lyricCues = LyricCues.Build(lines);
         _breaks = BuildBreaks(lines);
         BreathDots.Visibility = Visibility.Collapsed;
         if (CanAnimateLyrics) StartCoverRhythm();
@@ -7381,6 +7384,7 @@ public partial class MainWindow : Window
         _lastUiTrack = (track.Source, track.Id);
         if (_lyricsBound) UnbindMainLyrics();
         _lyrics = [];
+        _lyricCues = [];
         _breaks = [];
         BreathDots.Visibility = Visibility.Collapsed;
         SyncPlayingFlags(_allTracksInView);
@@ -7683,29 +7687,12 @@ public partial class MainWindow : Window
     private static double LyricBlurAt(int distance, bool enabled) =>
         !enabled ? 0 : distance switch { 0 => 0, 1 => 1.6, 2 => 3.2, 3 => 5.0, _ => 6.6 };
 
-    private int FindLyricIndex(TimeSpan pos, int current)
-    {
-        var time = pos + TimeSpan.FromMilliseconds(120);
-        // 正常播放多数时间停留在同一句。跳转时取最后一个不晚于目标的时间戳。
-        if (current >= 0 && current < _lyrics.Count && _lyrics[current].Time <= time &&
-            (current + 1 == _lyrics.Count || _lyrics[current + 1].Time > time))
-            return current;
-        int lo = 0, hi = _lyrics.Count;
-        while (lo < hi)
-        {
-            int mid = lo + (hi - lo) / 2;
-            if (_lyrics[mid].Time <= time) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo - 1;
-    }
-
     private void UpdateActiveLyric(TimeSpan pos)
     {
         if (_lyrics.Count == 0)
             return;
 
-        int newIndex = FindLyricIndex(pos, _activeLyricIndex);
+        int newIndex = LyricCues.Find(_lyricCues, pos, _activeLyricIndex);
 
         if (newIndex == _activeLyricIndex && !_initialLyricLayout)
         {
@@ -8008,13 +7995,32 @@ public partial class MainWindow : Window
         else LyricsScrollViewer.ScrollToVerticalOffset(_lyricWheelTargetOffset);
     }
 
+    private Point _lyricPressPoint;
+    private LyricLine? _pressedLyric;
+
+    private void LyricLine_Press(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: LyricLine line } row && row.CaptureMouse())
+        {
+            _pressedLyric = line;
+            _lyricPressPoint = e.GetPosition(this);
+        }
+    }
+
     private void LyricLine_Click(object sender, MouseButtonEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.Tag is LyricLine line)
-        {
-            EndLyricBrowse(false);
-            SeekCurrentTrack(line.Time);
-        }
+        if (sender is not FrameworkElement { IsMouseCaptured: true } row) return;
+        var line = _pressedLyric;
+        _pressedLyric = null;
+        var delta = e.GetPosition(this) - _lyricPressPoint;
+        bool inside = new Rect(row.RenderSize).Contains(e.GetPosition(row));
+        row.ReleaseMouseCapture();
+        if (line == null || row.Tag != line || !inside || !_lyrics.Contains(line) ||
+            Math.Abs(delta.X) >= SystemParameters.MinimumHorizontalDragDistance ||
+            Math.Abs(delta.Y) >= SystemParameters.MinimumVerticalDragDistance) return;
+
+        EndLyricBrowse(false);
+        SeekCurrentTrack(line.Time);
     }
 
     #endregion
@@ -9304,6 +9310,7 @@ public partial class MainWindow : Window
             _reconnectCts?.Cancel();
         }
         _player.Seek(position);
+        UpdateDesktopLyricPosition(position);
         if (_isLyricsViewOpen && _lyricsBound)
         {
             int previous = _activeLyricIndex;
@@ -10475,7 +10482,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        int newIndex = FindLyricIndex(pos, _desktopLyricIndex);
+        int newIndex = LyricCues.Find(_lyricCues, pos, _desktopLyricIndex);
 
         if (newIndex == _desktopLyricIndex)
             return;

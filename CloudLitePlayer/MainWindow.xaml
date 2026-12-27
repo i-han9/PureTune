@@ -4041,7 +4041,7 @@
                                     <DataTemplate>
                                         <Border x:Name="LyricItemBorder" Margin="0,14" Padding="14,8" CornerRadius="10" Cursor="Hand"
                                                 RenderTransformOrigin="0,0"
-                                                MouseLeftButtonUp="LyricLine_Click" Tag="{Binding}">
+                                                MouseLeftButtonDown="LyricLine_Press" MouseLeftButtonUp="LyricLine_Click" Tag="{Binding}">
                                             <Border.RenderTransform>
                                                 <TransformGroup>
                                                     <ScaleTransform ScaleX="0.93" ScaleY="0.93"/>
