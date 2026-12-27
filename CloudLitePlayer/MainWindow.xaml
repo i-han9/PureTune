@@ -3915,6 +3915,12 @@
                                     </Canvas>
                                 </Viewbox>
                             </Button>
+                            <Button x:Name="BigQueueBtn" Width="28" Height="30" Margin="32,0,0,0" HorizontalAlignment="Left"
+                                    ToolTip="待播清单" Style="{StaticResource IconButtonStyle}" Click="QueueBtn_Click">
+                                <Viewbox Width="15" Height="15">
+                                    <Path Data="{StaticResource IconQueueGeometry}" Fill="#CCFFFFFF" Stretch="Uniform"/>
+                                </Viewbox>
+                            </Button>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <local:TransportButton Width="32" Height="30" ToolTip="上一首"
                                         Style="{StaticResource IconButtonStyle}" Click="PrevBtn_Click">
@@ -6010,13 +6016,17 @@
                     </Grid.RowDefinitions>
 
                     <Grid Grid.Row="0" Margin="18,16,14,12">
-                        <StackPanel Margin="0,0,34,0">
+                        <StackPanel Margin="0,0,92,0">
                             <TextBlock Text="待播清单" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource ThemeTextPrimary}"/>
                             <TextBlock x:Name="QueueSourceText" Text="" FontSize="12" FontWeight="SemiBold"
                                        Foreground="#FFFA2D48" TextTrimming="CharacterEllipsis" Margin="0,3,0,0" Visibility="Collapsed"/>
                             <TextBlock x:Name="QueueCountText" Text="共 0 首歌曲" FontSize="11.5"
                                        Foreground="{DynamicResource ThemeTextSecondary}" Margin="0,2,0,0"/>
                         </StackPanel>
+                        <Button x:Name="ClearQueueBtn" Width="48" Height="28" HorizontalAlignment="Right" Margin="0,0,34,0"
+                                ToolTip="清空待播清单" Style="{StaticResource IconButtonStyle}" Click="ClearQueueBtn_Click">
+                            <TextBlock Text="清空" FontSize="12" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                        </Button>
                         <Button Width="28" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"
                                 ToolTip="关闭队列（Esc）"
                                 Style="{StaticResource IconButtonStyle}" Click="CloseQueueBtn_Click">
@@ -6027,7 +6037,13 @@
                         </Button>
                     </Grid>
 
+                    <TextBlock Grid.Row="1" x:Name="EmptyQueueHint" Text="暂无待播歌曲" Visibility="Collapsed"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"
+                               Foreground="{DynamicResource ThemeTextSecondary}"/>
                     <ListBox x:Name="QueueListBox" Grid.Row="1" Margin="8,0,8,12"
+                             PreviewMouseLeftButtonDown="QueueListBox_PreviewMouseLeftButtonDown"
+                             PreviewMouseMove="QueueListBox_PreviewMouseMove" AllowDrop="True"
+                             DragOver="QueueListBox_DragOver" Drop="QueueListBox_Drop"
                              Background="Transparent" BorderThickness="0"
                              VirtualizingPanel.IsVirtualizing="True"
                              VirtualizingPanel.VirtualizationMode="Recycling"

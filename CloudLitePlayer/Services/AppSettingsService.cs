@@ -83,6 +83,8 @@ public class AppSettings
     public double Volume { get; set; } = 0.75;
     public bool IsMuted { get; set; } = false;
     public SavedTrackSnapshot? LastTrack { get; set; }
+    // 区分用户主动清空和旧版本尚未保存队列，避免重启从最近播放重新填充。
+    public bool QueueCleared { get; set; }
     public double LastPositionSeconds { get; set; } = 0;
     public int LastPlayMode { get; set; } = 0;
     public AudioQuality Quality { get; set; } = AudioQuality.ExHigh;
@@ -388,7 +390,10 @@ public static class AppSettingsService
         "CloudLitePlayer",
         "last_queue.json");
 
-    public static void SaveLastQueue(string sourceName, IReadOnlyList<TrackItem> queue, long activeTrackId, long likedPlaylistId = 0)
+    public static void ClearLastQueue() => File.Delete(LastQueuePath);
+
+    public static void SaveLastQueue(string sourceName, IReadOnlyList<TrackItem> queue, long activeTrackId,
+        long likedPlaylistId = 0, MusicSource? activeSource = null)
     {
         try
         {
@@ -403,7 +408,11 @@ public static class AppSettingsService
                 int idx = -1;
                 for (int i = 0; i < queue.Count; i++)
                 {
-                    if (queue[i].Id == activeTrackId) { idx = i; break; }
+                    if (queue[i].Id == activeTrackId && (activeSource == null || queue[i].Source == activeSource))
+                    {
+                        idx = i;
+                        break;
+                    }
                 }
                 if (idx < 0) idx = 0;
                 start = Math.Clamp(idx - 100, 0, Math.Max(0, count - maxSaved));

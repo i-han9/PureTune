@@ -748,7 +748,7 @@ public partial class MainWindow : Window
             var (cached, queue) = await Task.Run(() => (LocalCacheService.Load(), AppSettingsService.LoadLastQueue()));
             if (_isReallyExiting || _activeSource != source) return;
             _cachedUser = cached?.User;
-            if (_player.CurrentTrack == null && _transportRevision == revision && _startingTrackCts == null)
+            if (!_settings.QueueCleared && _player.CurrentTrack == null && _transportRevision == revision && _startingTrackCts == null)
             {
                 RestoreLastPlaybackState(queue);
                 RestoreLastPlayedTrack(cached);
@@ -5791,8 +5791,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_isQueueOpen)
-            RefreshQueueList();
+        QueueEdited();
         ShowToast($"已设为下一首播放：《{track.Name}》");
     }
 
@@ -6337,7 +6336,8 @@ public partial class MainWindow : Window
             _lastSavedQueueKey = key;
             var snapshot = q.ToList();
             string srcName = _queueSourceName;
-            _queueWriter.Post(() => AppSettingsService.SaveLastQueue(srcName, snapshot, activeTrackId, likedId));
+            var activeSource = _player.CurrentTrack?.Source;
+            _queueWriter.Post(() => AppSettingsService.SaveLastQueue(srcName, snapshot, activeTrackId, likedId, activeSource));
         }
         catch { }
     }
@@ -6394,7 +6394,7 @@ public partial class MainWindow : Window
                     savedQueueTracks.Insert(0, track);
                 }
                 _queueSourceName = savedQueueSource;
-                _player.SetQueueAndSelect(savedQueueTracks, track, matched == null ? 0 : savedLikedId);
+                _player.SetQueueAndSelect(savedQueueTracks, track, matched == null ? 0 : savedLikedId, preserveOrder: true);
             }
             else
             {
@@ -7369,6 +7369,7 @@ public partial class MainWindow : Window
 
     private void OnTrackChanged(TrackItem track)
     {
+        _settings.QueueCleared = false;
         if (_sleepTarget != null && (_sleepTarget.Source != track.Source || _sleepTarget.Id != track.Id))
             SetSleep(0);
         CheckHeartbeatTrack(track);
@@ -12921,7 +12922,8 @@ public partial class MainWindow : Window
             if (_player.Queue.Count > 0)
             {
                 long activeId = _player.CurrentTrack?.Id ?? _pendingResumeTrack?.Id ?? _player.Queue[0].Id;
-                AppSettingsService.SaveLastQueue(_queueSourceName, _player.Queue, activeId, _player.LikedPlaylistId);
+                AppSettingsService.SaveLastQueue(_queueSourceName, _player.Queue, activeId, _player.LikedPlaylistId,
+                    _player.CurrentTrack?.Source ?? _pendingResumeTrack?.Source);
             }
         }
         catch { }
@@ -13818,11 +13820,15 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RefreshQueueList()
+    private void RefreshQueueList() => RefreshQueueRows(scrollToCurrent: true);
+
+    private void RefreshQueueRows(bool scrollToCurrent)
     {
         var queue = _player.Queue;
-        QueueListBox.ItemsSource = null;
-        QueueListBox.ItemsSource = queue;
+        if (ReferenceEquals(QueueListBox.ItemsSource, queue)) QueueListBox.Items.Refresh();
+        else QueueListBox.ItemsSource = queue;
+        ClearQueueBtn.IsEnabled = queue.Count != 0;
+        EmptyQueueHint.Visibility = queue.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (queue.Count > 0 && !string.IsNullOrWhiteSpace(_queueSourceName))
         {
             QueueSourceText.Text = $"来自：{_queueSourceName}";
@@ -13835,12 +13841,12 @@ public partial class MainWindow : Window
             QueueSourceText.ToolTip = null;
             QueueSourceText.Visibility = Visibility.Collapsed;
         }
-        QueueCountText.Text = $"共 {queue.Count} 首歌曲";
+        QueueCountText.Text = $"共 {queue.Count} 首歌曲" + (queue.Count > 1 ? " · 拖动调整顺序" : "");
 
         if (_player.CurrentTrack is TrackItem current)
         {
             QueueListBox.SelectedItem = current;
-            QueueListBox.ScrollIntoView(current);
+            if (scrollToCurrent) QueueListBox.ScrollIntoView(current);
         }
     }
 
@@ -13850,7 +13856,7 @@ public partial class MainWindow : Window
         {
             if (source is System.Windows.Controls.Primitives.ButtonBase)
                 return true;
-            source = VisualTreeHelper.GetParent(source);
+            source = GetSafeVisualOrLogicalParent(source);
         }
         return false;
     }
@@ -13862,7 +13868,7 @@ public partial class MainWindow : Window
             return;
 
         _player.InsertNext(track);
-        RefreshQueueList();
+        QueueEdited();
         ShowToast($"已置顶为下一首：《{track.Name}》");
     }
 
@@ -13876,26 +13882,21 @@ public partial class MainWindow : Window
         if (!removed)
             return;
 
-        RefreshQueueList();
-        if (wasCurrent)
+        if (_player.Queue.Count == 0)
         {
-            if (nextToPlay != null)
-            {
-                await PlayTrackAsync(nextToPlay);
-            }
-            else
-            {
-                _player.StopImmediatelyForSwitch();
-                ShowToast("待播清单已清空");
-                return;
-            }
+            ClearPlaybackQueue();
+            return;
         }
+        QueueEdited();
+        if (wasCurrent && nextToPlay != null) await PlayTrackAsync(nextToPlay);
         ShowToast($"已从待播移除：《{track.Name}》");
     }
 
     private async void QueueListBox_Click(object sender, MouseButtonEventArgs e)
     {
-        if (IsClickInsideButton(e.OriginalSource as DependencyObject))
+        var start = _pressedQueueRow;
+        _pressedQueueRow = -1;
+        if (start < 0 || start != QueueRowAt(e.GetPosition(QueueListBox)) || IsClickInsideButton(e.OriginalSource as DependencyObject))
             return;
         if (QueueListBox.SelectedItem is TrackItem track &&
             (_player.CurrentTrack is not TrackItem current || track.Id != current.Id || track.Source != current.Source))
@@ -13907,7 +13908,7 @@ public partial class MainWindow : Window
 
     private async void QueueListBox_DoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (IsClickInsideButton(e.OriginalSource as DependencyObject))
+        if (QueueRowAt(e.GetPosition(QueueListBox)) < 0 || IsClickInsideButton(e.OriginalSource as DependencyObject))
             return;
         if (QueueListBox.SelectedItem is TrackItem track)
         {

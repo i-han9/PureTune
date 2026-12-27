@@ -24,6 +24,7 @@ internal static class Program
     {
         RunEngineChecks().GetAwaiter().GetResult();
         ServiceChecks.Run(Check);
+        QueueChecks.Run(Check);
         MergeChecks.Run(Check);
         ReconnectChecks.Run(Check);
         Console.WriteLine($"PlaybackChecks passed: {_checks}");
