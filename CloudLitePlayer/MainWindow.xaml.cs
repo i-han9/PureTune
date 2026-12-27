@@ -640,6 +640,7 @@ public partial class MainWindow : Window
                 _monitorRefreshHz = hz;
                 if (CurrentFpsText != null)
                     CurrentFpsText.Text = FormatFpsStatusText(_settings.TargetFps);
+                UpdateVisualBudget();
                 if (_settings.TargetFps <= 0)
                     ApplyAmbientFrameRate(_settings.TargetFps);
             }
@@ -12214,6 +12215,7 @@ public partial class MainWindow : Window
         if (FpsOpt30 == null) return;
         var activeBg = Application.Current.Resources["ThemeAccentBrush"] as Brush ?? BrushNeteaseRed;
         var normalFg = Application.Current.Resources["ThemeTextSecondary"] as Brush ?? Brushes.Gray;
+        UpdateVisualBudget();
         int fps = _settings.TargetFps is 30 or 60 or 120 ? _settings.TargetFps : 0;
 
         (Button Btn, int Value)[] opts =
@@ -12669,6 +12671,33 @@ public partial class MainWindow : Window
         }
     }
 
+    private void VisualBudget_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag } || !int.TryParse(tag, out int mode) || mode is < 0 or > 4) return;
+        _settings.LyricsPerformance = mode;
+        _flowClock = _rhythmClock = default;
+        UpdateVisualBudget();
+        ScheduleDebouncedSettingsSave();
+    }
+
+    private void UpdateVisualBudget()
+    {
+        if (VisualBudgetOptions == null || VisualBudgetHint == null) return;
+        int mode = _settings.LyricsPerformance is >= 1 and <= 4 ? _settings.LyricsPerformance : 0;
+        foreach (Button button in VisualBudgetOptions.Children)
+        {
+            bool active = button.Tag as string == mode.ToString();
+            button.Background = active ? Application.Current.Resources["ThemeAccentBrush"] as Brush ?? BrushNeteaseRed : Brushes.Transparent;
+            button.Foreground = active ? Brushes.White : Application.Current.Resources["ThemeTextSecondary"] as Brush ?? Brushes.Gray;
+            button.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+        var limit = CurrentVisualBudget;
+        string warning = mode == 4 ? " 极致模式会增加显卡负载和耗电。" : "";
+        string recent = _rhythmClock.UpdatesPerSecond > 0
+            ? $" 最近一次采样，律动 {_rhythmClock.UpdatesPerSecond:F0}、流光 {_flowClock.UpdatesPerSecond:F0} 次/秒。" : "";
+        VisualBudgetHint.Text = $"每秒更新上限，律动 {limit.RhythmHz} 次，流光 {limit.FlowHz} 次。逐字时间轴独立运行。" + warning + recent;
+    }
+
     private void FpsPreset_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement fe && fe.Tag is string s && int.TryParse(s, out int fps))
@@ -13010,7 +13039,6 @@ public partial class MainWindow : Window
 
     private readonly AudioPeakMeter _peakMeter = new();
     private bool _isCoverRhythmHooked;
-    private long _lastBeatTicks;
     private double _beatEnvelope;
     private double _beatEnergyAvg;
     private double _beatPunch;
@@ -13383,9 +13411,9 @@ public partial class MainWindow : Window
             LyricsMeshImage2.Source = _lastSoftMeshBitmap;
         }
 
-        _lastBeatTicks = Stopwatch.GetTimestamp();
         if (!_isCoverRhythmHooked)
         {
+            _flowClock = _rhythmClock = default;
             _isCoverRhythmHooked = true;
             CompositionTarget.Rendering += OnCoverRhythmRendering;
         }
@@ -13452,7 +13480,10 @@ public partial class MainWindow : Window
         if (Blob4Scale != null) { Blob4Scale.ScaleX = 1.0; Blob4Scale.ScaleY = 1.0; }
     }
 
-    private double _ambientAccumDt;
+    private VisualClock _flowClock;
+    private VisualClock _rhythmClock;
+    private VisualBudget CurrentVisualBudget => VisualBudget.For(_settings.LyricsPerformance,
+        Math.Min(EffectiveAnimationFps, _monitorRefreshHz));
 
     private void OnCoverRhythmRendering(object? sender, EventArgs e)
     {
@@ -13475,19 +13506,10 @@ public partial class MainWindow : Window
         // 正在手动滚轮滑动歌词时，暂缓背景/海浪/封面每帧更新，避免抢占 WPF 唯一合成线程导致滚歌词掉帧
         if (_isRenderHooked)
             return;
-        double rawDt = (now - _lastBeatTicks) / (double)Stopwatch.Frequency;
-        // 背景流光、封面律动与海浪频谱随刷新率档位优雅缩放（30Hz 省电 / 60Hz 均衡 / 垂直同步与高刷平滑 60Hz）
-        double maxRhythmHz = _settings.TargetFps switch
-        {
-            30 => 24.0,
-            60 => 45.0,
-            _ => 60.0
-        };
-        double minFrameInterval = 1.0 / maxRhythmHz;
-        if (rawDt < minFrameInterval * 0.85)
-            return;
+        var budget = CurrentVisualBudget;
+        double time = now / (double)Stopwatch.Frequency;
+        if (!_rhythmClock.TryStep(time, budget.RhythmHz, out double rawDt)) return;
         double dt = Math.Clamp(rawDt, 0.001, 0.05);
-        _lastBeatTicks = now;
 
         double targetEnergy = 0.0;
         double targetPunch = 0.0;
@@ -13547,12 +13569,9 @@ public partial class MainWindow : Window
 
         if (_settings.EnableAmbientMotion)
         {
-            // 动态背景漂移/旋流本身速度极缓，独立限频 30Hz 更新；配合 ImmersiveBackdropHost 0.35x 常驻 GPU 缓存，其余帧直接零重绘复用纹理
-            _ambientAccumDt += dt;
-            if (_ambientAccumDt >= (1.0 / 30.0))
+            if (_flowClock.TryStep(time, budget.FlowHz, out double flowElapsed))
             {
-                double ambDt = _ambientAccumDt;
-                _ambientAccumDt = 0;
+                double ambDt = Math.Min(flowElapsed, 0.15);
 
                 double flowSpeed = _player.IsPlaying
                     ? (0.35 + _beatEnvelope * 0.55)
