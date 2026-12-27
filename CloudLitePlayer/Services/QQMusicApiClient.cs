@@ -27,6 +27,8 @@ public sealed class QQMusicApiClient : IDisposable
     private readonly HttpClient _http;
     private readonly bool _persistStateEnabled;
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private long _loginGeneration;
+    internal long LoginGeneration => Interlocked.Read(ref _loginGeneration);
     private const long RefreshIntervalSeconds = 12 * 3600;
     private static readonly TimeSpan RefreshFailureCooldown = TimeSpan.FromMinutes(3);
     private string _uin = "0";
@@ -196,15 +198,22 @@ public sealed class QQMusicApiClient : IDisposable
     /// <summary>拉一次 QQ 音乐账号的昵称、头像、VIP 身份与加密 UIN（同时兼容微信与 QQ 登录）。</summary>
     public Task<bool> LoadProfileAsync(CancellationToken ct = default) => LoadProfileCoreAsync(isRetry: false, ct);
 
-    private async Task<bool> LoadProfileCoreAsync(bool isRetry, CancellationToken ct)
+    internal Task<bool> CheckSavedProfileAsync(CancellationToken ct)
+        => LoadProfileCoreAsync(isRetry: false, ct, background: true);
+
+    private async Task<bool> LoadProfileCoreAsync(bool isRetry, CancellationToken ct, bool background = false)
     {
         if (!HasCookie)
             return false;
 
+        long generation = LoginGeneration;
+        bool Current() => generation == LoginGeneration && !ct.IsCancellationRequested && HasCookie;
         if (!isRetry)
             await TryRefreshSessionAsync(force: false, ct);
+        if (!Current()) return false;
 
         bool sawUnauth = false;
+        bool receivedProfile = false;
 
         // 1) 首选 UnifiedHomepageSrv.GetHomepageHeader：微信/QQ 登录都能返回真实昵称、头像、EncryptedUin 与 VIP 图标
         try
@@ -212,12 +221,14 @@ public sealed class QQMusicApiClient : IDisposable
             using var hpDoc = await PostPublicAsync("music.UnifiedHomepage.UnifiedHomepageSrv", "GetHomepageHeader",
                 new Dictionary<string, object?>(), ct);
 
+            if (!Current()) return false;
             int hpCode = GetInt(hpDoc.RootElement, "req_1", "code");
             if (IsUnauthenticatedCode(hpCode))
                 sawUnauth = true;
             if (hpCode == 0 &&
                 TryPath(hpDoc.RootElement, out var info, "req_1", "data", "Info"))
             {
+                receivedProfile = true;
                 if (TryPath(info, out var baseInfo, "BaseInfo"))
                 {
                     var name = GetString(baseInfo, "Name");
@@ -249,12 +260,14 @@ public sealed class QQMusicApiClient : IDisposable
                 using var baseDoc = await PostPublicAsync("music.UserInfo.userInfoServer", "GetLoginUserInfo",
                     new Dictionary<string, object?>(), ct);
 
+                if (!Current()) return false;
                 int baseCode = GetInt(baseDoc.RootElement, "req_1", "code");
                 if (IsUnauthenticatedCode(baseCode))
                     sawUnauth = true;
                 if (baseCode == 0 &&
                     TryPath(baseDoc.RootElement, out var uinfo, "req_1", "data", "info"))
                 {
+                    receivedProfile = true;
                     var nick = GetString(uinfo, "nick");
                     var logo = GetString(uinfo, "logo");
                     if (string.IsNullOrEmpty(_nickname) && !string.IsNullOrEmpty(nick))
@@ -276,9 +289,11 @@ public sealed class QQMusicApiClient : IDisposable
                 using var doc = await PostPublicAsync("music.homepage.HomepageShareSvr", "GetMusicBusinessCard",
                     new Dictionary<string, object?> { ["EncUin"] = EncUin }, ct);
 
+                if (!Current()) return false;
                 int cardCode = GetInt(doc.RootElement, "req_1", "code");
                 if (IsUnauthenticatedCode(cardCode))
                     sawUnauth = true;
+                if (cardCode == 0) receivedProfile = true;
                 FindProfileFields(doc.RootElement);
             }
             catch
@@ -286,12 +301,18 @@ public sealed class QQMusicApiClient : IDisposable
             }
         }
 
+        if (!Current()) return false;
+        // 后台检查不能因请求失败而把缓存资料当作刚验证的结果，或强制续期。
+        if (background && !receivedProfile && !sawUnauth) return false;
         bool hasProfileData = !string.IsNullOrEmpty(_nickname) || !string.IsNullOrEmpty(_avatarUrl) || !string.IsNullOrEmpty(_encryptedUin);
         if (!isRetry && (sawUnauth || !hasProfileData))
         {
-            if (await TryRefreshSessionAsync(force: true, ct))
-                return await LoadProfileCoreAsync(isRetry: true, ct);
+            if (await TryRefreshSessionAsync(force: true, ct) && Current())
+                return await LoadProfileCoreAsync(isRetry: true, ct, background);
+            if (!Current()) return false;
         }
+
+        if (background && !receivedProfile) return false;
 
         // 4) 仅 QQ 号登录（5~12 位数字）才允许退回 q1.qlogo.cn，微信 19 位 wxuin 不能拼 QQ 头像接口
         if (string.IsNullOrEmpty(_avatarUrl) && _loginType == 2 && _uin.Length is >= 5 and <= 12)
@@ -592,6 +613,7 @@ public sealed class QQMusicApiClient : IDisposable
     /// <summary>退出 QQ 音乐登录：清掉内存与磁盘上的 Cookie。</summary>
     public void ClearCookie()
     {
+        Interlocked.Increment(ref _loginGeneration);
         try
         {
             var cookies = _cookies.GetCookies(new Uri("https://u.y.qq.com"));
@@ -697,6 +719,7 @@ public sealed class QQMusicApiClient : IDisposable
         if (string.IsNullOrEmpty(_refreshKey) && !string.IsNullOrEmpty(_refreshToken))
             _refreshKey = _refreshToken;
 
+        if (hasKey) Interlocked.Increment(ref _loginGeneration);
         return hasKey;
     }
 
@@ -714,6 +737,7 @@ public sealed class QQMusicApiClient : IDisposable
     /// </summary>
     public async Task<bool> TryRefreshSessionAsync(bool force = false, CancellationToken ct = default)
     {
+        long generation = LoginGeneration;
         if (!HasCookie)
             return false;
         SyncCredentialsFromCookies();
@@ -728,7 +752,7 @@ public sealed class QQMusicApiClient : IDisposable
         await _refreshGate.WaitAsync(ct);
         try
         {
-            if (!HasCookie)
+            if (!HasCookie || generation != LoginGeneration)
                 return false;
             // 若刚刚已有并发请求成功续期，直接复用新票据，避免重复消耗一次性 refresh_key
             if (DateTime.UtcNow - _lastRefreshSuccessUtc < TimeSpan.FromMinutes(1))
@@ -791,6 +815,8 @@ public sealed class QQMusicApiClient : IDisposable
             };
 
             using var doc = await PostJsonAsync(body, ct);
+            ct.ThrowIfCancellationRequested();
+            if (generation != LoginGeneration || !HasCookie) return false;
             if (!TryPath(doc.RootElement, out var req1, "req_1"))
             {
                 _lastRefreshFailureUtc = DateTime.UtcNow;
@@ -842,6 +868,7 @@ public sealed class QQMusicApiClient : IDisposable
         }
         catch (Exception ex)
         {
+            if (generation != LoginGeneration || ct.IsCancellationRequested) return false;
             _lastRefreshFailureUtc = DateTime.UtcNow;
             DiagnosticLogger.Warn("QQAuth", $"Refresh failed ({ex.GetType().Name})");
             return false;
@@ -1020,6 +1047,7 @@ public sealed class QQMusicApiClient : IDisposable
             }
 
             SyncCredentialsFromCookies();
+            Interlocked.Increment(ref _loginGeneration);
             ApplyAuthCredentials(musicKey, refreshKey, refreshToken, openId, unionId, createTime, loginType: 2);
         }
 
@@ -1150,6 +1178,7 @@ public sealed class QQMusicApiClient : IDisposable
             }
             if (expiredAt > 0)
                 SetCookieValue("psrf_access_token_expiresAt", expiredAt.ToString());
+            Interlocked.Increment(ref _loginGeneration);
             ApplyAuthCredentials(musicKey, refreshKey, refreshToken, openId, unionId, createTime, loginType: 1);
             if (!string.IsNullOrEmpty(nick)) _nickname = nick;
             if (!string.IsNullOrEmpty(head)) _avatarUrl = NormalizeImageUrl(head);

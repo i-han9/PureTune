@@ -30,6 +30,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="SessionChecks" />
     <Resource Include="Assets\app.ico" />
     <Resource Include="Assets\*.png" />
     <Resource Include="Shaders\LiquidGlassRefraction.ps" />

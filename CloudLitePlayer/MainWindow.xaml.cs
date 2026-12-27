@@ -507,11 +507,7 @@ public partial class MainWindow : Window
         {
             Interval = TimeSpan.FromSeconds(45)
         };
-        _memoryTrimTimer.Tick += (_, _) =>
-        {
-            TryTrimWhenIdle();
-            MaybeCheckQqSessionRefresh();
-        };
+        _memoryTrimTimer.Tick += (_, _) => TryTrimWhenIdle();
 
 
         // 每 2 秒极轻量检测一次前台是否有游戏/浏览器进入全屏（<0.02ms，零分配），
@@ -729,6 +725,8 @@ public partial class MainWindow : Window
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         Loaded -= MainWindow_Loaded;
+        RecheckLoginSwitch.IsChecked = _settings.RecheckLogin;
+        if (_settings.RecheckLogin) StartSessionChecks();
         RefreshCurrentMonitorHz(force: true);
         UpdateTopBarCompactLayout();
         _ = Task.Delay(450).ContinueWith(_ => Dispatcher.BeginInvoke(MaybeShowWhatsNewModal));
@@ -1115,17 +1113,6 @@ public partial class MainWindow : Window
         ArtistBioBlurBg.Source = null;
         _artistTopSongs9.Clear();
         _artistAlbums.Clear();
-    }
-
-    private DateTime _lastQqRefreshCheckUtc = DateTime.MinValue;
-
-    private void MaybeCheckQqSessionRefresh()
-    {
-        if (!_qq.HasCookie) return;
-        var now = DateTime.UtcNow;
-        if (now - _lastQqRefreshCheckUtc < TimeSpan.FromHours(6)) return;
-        _lastQqRefreshCheckUtc = now;
-        _ = _qq.TryRefreshSessionAsync(force: false);
     }
 
     private string GetPlaylistCacheKey(PlaylistItem pl)
@@ -4938,22 +4925,18 @@ public partial class MainWindow : Window
         }
 
         bool logged = _qq.HasCookie;
+        long generation = _qq.LoginGeneration;
 
         // 本会话首次切换到 QQ 音乐（或资料缺失）时拉一次最新昵称、头像、VIP 身份与加密 UIN
         if (logged && (!_qq.ProfileSyncedThisSession || string.IsNullOrEmpty(_qq.Nickname) || string.IsNullOrEmpty(_qq.AvatarUrl)))
             await _qq.LoadProfileAsync();
 
-        UserNameText.Text = !logged
-            ? "未登录 QQ 音乐"
-            : string.IsNullOrEmpty(_qq.Nickname) ? "QQ 音乐" : _qq.Nickname;
-        UserSubText.Text = logged
-            ? (_qq.IsVip
-                ? $"{_qq.VipLabel} · 已登录"
-                : (string.IsNullOrEmpty(_qq.Nickname) ? "已登录 QQ 音乐" : "已登录 QQ 音乐 · 点头像可退出"))
-            : "点击扫码登录 QQ 音乐";
-        LogoutBtn.Visibility = logged ? Visibility.Visible : Visibility.Collapsed;
-        UpdateDiscoverGreeting(logged ? _qq.Nickname : null);
-        UpdateSourceVisuals();
+        if (_isReallyExiting || _activeSource != MusicSource.QQ || generation != _qq.LoginGeneration)
+        {
+            if (sidebarLoadingGen != 0) EndSidebarLibraryLoading(sidebarLoadingGen, animateReveal: false);
+            return;
+        }
+        RenderQqHeader(logged);
 
         if (logged && !string.IsNullOrEmpty(_qq.AvatarUrl))
         {
@@ -4974,6 +4957,21 @@ public partial class MainWindow : Window
             if (sidebarLoadingGen != 0)
                 EndSidebarLibraryLoading(sidebarLoadingGen, animateReveal: false);
         }
+    }
+
+    private void RenderQqHeader(bool logged)
+    {
+        UserNameText.Text = !logged
+            ? "未登录 QQ 音乐"
+            : string.IsNullOrEmpty(_qq.Nickname) ? "QQ 音乐" : _qq.Nickname;
+        UserSubText.Text = logged
+            ? (_qq.IsVip
+                ? $"{_qq.VipLabel} · 已登录"
+                : (string.IsNullOrEmpty(_qq.Nickname) ? "已登录 QQ 音乐" : "已登录 QQ 音乐 · 点头像可退出"))
+            : "点击扫码登录 QQ 音乐";
+        LogoutBtn.Visibility = logged ? Visibility.Visible : Visibility.Collapsed;
+        UpdateDiscoverGreeting(logged ? _qq.Nickname : null);
+        UpdateSourceVisuals();
     }
 
     /// <summary>把当前账号的 QQ 歌单（含"我喜欢"）灌进左侧歌单栏。</summary>
@@ -12863,6 +12861,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        StopSessionChecks();
         StopSleepClock();
         StopVolumeSmoothLoop();
         _queueWriter.Finish();
