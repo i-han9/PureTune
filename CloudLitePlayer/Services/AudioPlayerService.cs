@@ -146,11 +146,21 @@ public class AudioPlayerService : IDisposable
     public event Action<TrackItem, string>? StreamPlaybackFailed;
     public event Action? PlaybackOrderChanged;
     public event Action<TrackItem, TimeSpan>? StreamReconnectRequested;
+    public event Action? AudioEngineStatusChanged;
+    public event Action<string>? ExclusiveFallbackNotice;
+    public event Action? DefaultOutputDeviceChanged;
 
     public AudioPlayerService()
     {
         _dispatcher = Dispatcher.CurrentDispatcher;
         _engine.Volume = _targetVolume;
+        _engine.OutputStatusChanged += () => _dispatcher.BeginInvoke(() => AudioEngineStatusChanged?.Invoke());
+        _engine.ExclusiveFallbackNotice += msg => _dispatcher.BeginInvoke(() => ExclusiveFallbackNotice?.Invoke(msg));
+        _engine.DefaultOutputDeviceChanged += () =>
+        {
+            if (!_disposed)
+                _dispatcher.BeginInvoke(() => { if (!_disposed) DefaultOutputDeviceChanged?.Invoke(); });
+        };
 
         _engine.TrackFinished += (track, secs) =>
         {
@@ -208,7 +218,7 @@ public class AudioPlayerService : IDisposable
             });
         };
 
-        _engine.TrackEndedForPlayback += (_, generation, transition) =>
+        _engine.TrackEndedForPlayback += (ended, generation, transition, pauseHere) =>
         {
             _dispatcher.BeginInvoke(() =>
             {
@@ -218,6 +228,14 @@ public class AudioPlayerService : IDisposable
                 _timer?.Stop();
                 PlayStateChanged?.Invoke(false);
 
+                if (pauseHere || IsFadingOut)
+                {
+                    InvalidatePreload();
+                    var end = TimeSpan.FromMilliseconds(Math.Max(0, ended.DurationMs));
+                    PositionUpdated?.Invoke(end, end);
+                    if (pauseHere) SleepTrackFinished?.Invoke();
+                    return;
+                }
                 var next = GetNextTrack(manual: false);
                 if (next != null)
                     RequestPlayTrack?.Invoke(next);
@@ -510,7 +528,8 @@ public class AudioPlayerService : IDisposable
         if (track != null) PreloadNextUrl(track, url, isLocalFile);
     }
 
-    public void PreloadNextUrl(TrackItem track, string url, bool isLocalFile = false, Func<bool>? isValid = null)
+    public void PreloadNextUrl(TrackItem track, string url, bool isLocalFile = false, Func<bool>? isValid = null,
+        double? replayGainDb = null, double? replayPeak = null)
     {
         if (string.IsNullOrEmpty(url) || isValid?.Invoke() == false)
             return;
@@ -525,7 +544,7 @@ public class AudioPlayerService : IDisposable
         async Task PreloadAsync()
         {
             // 同步进入引擎，先捕获预加载代次，再把原生开流移到后台。
-            try { await _engine.PreloadNextAsync(track, url, isLocalFile, ct, isValid); }
+            try { await _engine.PreloadNextAsync(track, url, isLocalFile, ct, isValid, replayGainDb, replayPeak); }
             catch (OperationCanceledException) { }
         }
     }
@@ -539,7 +558,8 @@ public class AudioPlayerService : IDisposable
         _ = PlayUrlAsync(track, url, isLocalFile, fadeInMs, startPosition: position);
 
     public async Task<bool> PlayUrlAsync(TrackItem track, string url, bool isLocalFile = false, int fadeInMs = 0,
-        Func<bool>? isValid = null, CancellationToken cancellationToken = default, TimeSpan? startPosition = null)
+        Func<bool>? isValid = null, CancellationToken cancellationToken = default, TimeSpan? startPosition = null,
+        double? replayGainDb = null, double? replayPeak = null)
     {
         _dispatcher.VerifyAccess();
         cancellationToken.ThrowIfCancellationRequested();
@@ -575,7 +595,7 @@ public class AudioPlayerService : IDisposable
         PositionUpdated?.Invoke(startPosition ?? TimeSpan.Zero, TimeSpan.FromMilliseconds(track.DurationMs));
         TrackChanged?.Invoke(track);
         PlayStateChanged?.Invoke(false);
-        return await AttachAsync(track, url, isLocalFile, startPosition, fadeInMs, isValid, generation, ct);
+        return await AttachAsync(track, url, isLocalFile, startPosition, fadeInMs, isValid, generation, ct, replayGainDb, replayPeak);
     }
 
     private (long Generation, CancellationToken Token) BeginPlayRequest(TrackItem track, bool startPlaying, CancellationToken cancellationToken)
@@ -594,7 +614,7 @@ public class AudioPlayerService : IDisposable
     }
 
     private async Task<bool> AttachAsync(TrackItem track, string url, bool isLocalFile, TimeSpan? position, int fadeInMs,
-        Func<bool>? isValid, long generation, CancellationToken ct)
+        Func<bool>? isValid, long generation, CancellationToken ct, double? replayGainDb = null, double? replayPeak = null)
     {
         long resumeRevision = _resumeRevision;
         bool Valid() => generation == Interlocked.Read(ref _playbackGeneration) && isValid?.Invoke() != false;
@@ -602,7 +622,7 @@ public class AudioPlayerService : IDisposable
         try
         {
             // 直接在 Dispatcher 上启动，令引擎登记初始意图；等待原生开流后仍回到 UI 消费结果。
-            ok = await _engine.PlayAsync(track, url, isLocalFile, position, _playWhenReady, ct, Valid, generation);
+            ok = await _engine.PlayAsync(track, url, isLocalFile, position, _playWhenReady, ct, Valid, generation, replayGainDb, replayPeak);
         }
         catch (OperationCanceledException) { ok = false; }
         if (generation != _playbackGeneration) return false;
@@ -639,6 +659,31 @@ public class AudioPlayerService : IDisposable
             return _queue.Count > 1 ? _queue[(_currentIndex + offset) % _queue.Count] : CurrentTrack;
 
         return _queue[(_currentIndex + offset) % _queue.Count];
+    }
+
+    internal event Action? SleepTrackFinished;
+    internal void PauseAtEndOf(TrackItem? track) => _engine.PauseAtEndOf(track);
+
+    internal void PauseForSleep()
+    {
+        if (IsFadingOut || CurrentTrack == null) return;
+        if (_pendingGeneration != 0)
+        {
+            if (_playWhenReady) TogglePlayPause();
+            return;
+        }
+        if (IsPlaying) PauseWithFade(PauseFadeMs > 0 ? PauseFadeMs : 650);
+    }
+
+    private void PauseWithFade(int milliseconds)
+    {
+        _playWhenReady = false;
+        _engine.SetPlaybackIntent(false);
+        IsPlaying = false;
+        _timer.Stop();
+        PlayStateChanged?.Invoke(false);
+        if (milliseconds <= 0) _engine.Pause();
+        else _ = FadeOutAndPauseAsync(milliseconds);
     }
 
     public void TogglePlayPause()
@@ -682,15 +727,7 @@ public class AudioPlayerService : IDisposable
 
         if (IsPlaying)
         {
-            _playWhenReady = false;
-            _engine.SetPlaybackIntent(false);
-            IsPlaying = false;
-            _timer.Stop();
-            PlayStateChanged?.Invoke(false);
-            if (PauseFadeMs <= 0)
-                _engine.Pause();
-            else
-                _ = FadeOutAndPauseAsync(PauseFadeMs);
+            PauseWithFade(PauseFadeMs);
         }
         else
         {
@@ -743,7 +780,7 @@ public class AudioPlayerService : IDisposable
         catch (OperationCanceledException) { }
         finally
         {
-            IsFadingOut = false;
+            if (!ct.IsCancellationRequested) IsFadingOut = false;
         }
     }
 
@@ -847,7 +884,8 @@ public class AudioPlayerService : IDisposable
         _ = SwitchQualityKeepingPositionAsync(track, url, position, wasPlaying, isLocalFile, isValid);
 
     public async Task<bool> SwitchQualityKeepingPositionAsync(TrackItem track, string url, TimeSpan position, bool wasPlaying,
-        bool isLocalFile = false, Func<bool>? isValid = null, CancellationToken cancellationToken = default)
+        bool isLocalFile = false, Func<bool>? isValid = null, CancellationToken cancellationToken = default,
+        double? replayGainDb = null, double? replayPeak = null)
     {
         _dispatcher.VerifyAccess();
         cancellationToken.ThrowIfCancellationRequested();
@@ -858,14 +896,21 @@ public class AudioPlayerService : IDisposable
         _engine.ClearInvalidPreload();
         _prefetchTriggeredForTrackId = 0;
         _engine.Volume = _targetVolume;
-        return await AttachAsync(track, url, isLocalFile, position, 0, isValid, generation, ct);
+        return await AttachAsync(track, url, isLocalFile, position, 0, isValid, generation, ct, replayGainDb, replayPeak);
     }
 
     public bool TryGetSpectrum(float[] fft128) => IsPlaying && _engine.TryGetSpectrum(fft128);
 
     public void SetPreferredOutputDevice(string? deviceName) => _engine.SetPreferredOutputDevice(deviceName);
+    public string GetEffectiveOutputDeviceName() => _engine.GetEffectiveDeviceName();
     public List<AudioOutputDevice> GetOutputDevices() => _engine.GetOutputDevices();
     public bool SwitchOutputDevice(int deviceIndex, string? deviceName) => _engine.SwitchOutputDevice(deviceIndex, deviceName);
+    public void SetExclusiveModePreference(bool enabled) => _engine.SetExclusiveModePreference(enabled);
+    public bool SetExclusiveMode(bool enabled, out string? error) => _engine.SetExclusiveMode(enabled, out error);
+    public void ConfigureEqualizer(bool enabled, IReadOnlyList<double>? bandsDb) => _engine.ConfigureEqualizer(enabled, bandsDb);
+    public void ConfigureSpatialAndLoudness(SpatialAudioMode mode, double orbitSpeed, double depth, bool loudnessNorm, double clarity = 0.65) =>
+        _engine.ConfigureSpatialAndLoudness(mode, orbitSpeed, depth, loudnessNorm, clarity);
+    public AudioEngineStatus GetAudioEngineStatus() => _engine.GetStatus();
 
     public void Dispose()
     {

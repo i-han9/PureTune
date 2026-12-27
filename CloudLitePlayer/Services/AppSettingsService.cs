@@ -5,17 +5,53 @@ using CloudLitePlayer.Models;
 
 namespace CloudLitePlayer.Services;
 
+public class DeviceAudioProfile
+{
+    public bool AudioExclusiveMode { get; set; }
+    public string SpatialAudioMode { get; set; } = "Off";
+    public double SpatialDepth { get; set; } = 0.70;
+    public double SpatialClarity { get; set; } = 0.65;
+    public bool LoudnessNormEnabled { get; set; }
+    public bool EqEnabled { get; set; }
+    public string EqPreset { get; set; } = "Flat";
+    public double[] EqBands { get; set; } = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    internal DeviceAudioProfile Snapshot() => new()
+    {
+        AudioExclusiveMode = AudioExclusiveMode,
+        SpatialAudioMode = string.IsNullOrWhiteSpace(SpatialAudioMode) ? "Off" : SpatialAudioMode,
+        SpatialDepth = double.IsFinite(SpatialDepth) ? Math.Clamp(SpatialDepth, 0.15, 1.0) : 0.70,
+        SpatialClarity = double.IsFinite(SpatialClarity) ? Math.Clamp(SpatialClarity, 0.0, 1.0) : 0.65,
+        LoudnessNormEnabled = LoudnessNormEnabled,
+        EqEnabled = EqEnabled,
+        EqPreset = string.IsNullOrWhiteSpace(EqPreset) ? "Flat" : EqPreset,
+        EqBands = NormalizeEqBands(EqBands)
+    };
+
+    internal static double[] NormalizeEqBands(double[]? bands)
+    {
+        var result = new double[AudioEqualizerDsp.BandCount];
+        if (bands != null)
+        {
+            int copy = Math.Min(bands.Length, result.Length);
+            for (int i = 0; i < copy; i++)
+                result[i] = double.IsFinite(bands[i]) ? Math.Clamp(bands[i], -12.0, 12.0) : 0.0;
+        }
+        return result;
+    }
+}
+
 public class AppSettings
 {
-    public const string CurrentAppVersion = "1.2.4";
+    public const string CurrentAppVersion = "1.3.0";
 
     public string LastSeenVersion { get; set; } = string.Empty;
     // RosePaper (默认绯红浅白), Porcelain, WarmSand, Carbon, PureBlack, Dynamic
     public string ThemePreset { get; set; } = "RosePaper";
     // "CinematicCover"（流光氛围）或 "DominantBlur"（主色纯晕）
     public string LyricsBackgroundStyle { get; set; } = "CinematicCover";
-    // 全局液态毛玻璃画质档位："Off"（关 - 极速） / "Standard"（标准 - 默认） / "High"（强 - 实时液态折射）
-    public string GlassIntensity { get; set; } = "Standard";
+    // 全局界面材质与玻璃档位："Off"（无玻璃 - 默认） / "Standard"（标准） / "High"（强 - 实时液态折射）
+    public string GlassIntensity { get; set; } = "Off";
     public bool GlassQualityUserCustomized { get; set; } = false;
     // 毛玻璃遮罩不透明度系数（0.20 ~ 1.00，默认 1.00）
     public double GlassOpacity { get; set; } = 1.0;
@@ -54,6 +90,23 @@ public class AppSettings
     // 记忆上次使用的音源账号："Netease" 或 "QQ"
     public string LastMusicSource { get; set; } = "Netease";
     public string PreferredAudioDeviceName { get; set; } = string.Empty;
+    // 按音频输出设备自动记忆并切换专属音效配置
+    public bool AutoDeviceAudioProfile { get; set; } = true;
+    // 任务栏悬停预览显示歌曲封面（宽屏满尺寸渲染，不缩小 Alt+Tab 预览卡片）
+    public bool TaskbarCoverPreview { get; set; } = true;
+    public Dictionary<string, DeviceAudioProfile> DeviceAudioProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    // WASAPI 独占模式（源码直出，绕过 Windows 混音器，自动匹配歌曲原生采样率）
+    public bool AudioExclusiveMode { get; set; } = false;
+    // 64 位双精度 10 段浮点均衡器（默认关闭直通）
+    public bool EqEnabled { get; set; } = false;
+    public string EqPreset { get; set; } = "Flat";
+    public double[] EqBands { get; set; } = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    // 64 位 3D 环绕声场与智能响度平衡（默认关闭直通）
+    public string SpatialAudioMode { get; set; } = "Off";
+    public double SpatialOrbitSpeed { get; set; } = 0.75;
+    public double SpatialDepth { get; set; } = 0.70;
+    public double SpatialClarity { get; set; } = 0.65;
+    public bool LoudnessNormEnabled { get; set; } = false;
     public bool ShowLyricsTranslation { get; set; } = true;
     public bool ShowLyricsRomaji { get; set; } = false;
 
@@ -80,6 +133,17 @@ public class AppSettings
     {
         var snapshot = (AppSettings)MemberwiseClone();
         snapshot.LastTrack = LastTrack?.Snapshot();
+        snapshot.EqBands = DeviceAudioProfile.NormalizeEqBands(EqBands);
+        var profilesCopy = new Dictionary<string, DeviceAudioProfile>(StringComparer.OrdinalIgnoreCase);
+        if (DeviceAudioProfiles != null)
+        {
+            foreach (var (key, profile) in DeviceAudioProfiles)
+            {
+                if (!string.IsNullOrWhiteSpace(key) && profile != null)
+                    profilesCopy[key] = profile.Snapshot();
+            }
+        }
+        snapshot.DeviceAudioProfiles = profilesCopy;
         return snapshot;
     }
 }
@@ -105,6 +169,7 @@ public class SavedTrackSnapshot
     public string CoverUrl { get; set; } = string.Empty;
     public long DurationMs { get; set; }
     public int Fee { get; set; }
+    public bool IsLiked { get; set; }
 
     internal SavedTrackSnapshot Snapshot() => (SavedTrackSnapshot)MemberwiseClone();
 
@@ -127,7 +192,8 @@ public class SavedTrackSnapshot
         Album = t.Album,
         CoverUrl = t.CoverUrl,
         DurationMs = t.DurationMs,
-        Fee = t.Fee
+        Fee = t.Fee,
+        IsLiked = t.IsLiked
     };
 
     public TrackItem ToTrackItem() => new()
@@ -149,7 +215,8 @@ public class SavedTrackSnapshot
         Album = Album,
         CoverUrl = CoverUrl,
         DurationMs = DurationMs,
-        Fee = Fee
+        Fee = Fee,
+        IsLiked = IsLiked
     };
 }
 
@@ -236,7 +303,19 @@ public static class AppSettingsService
             if (File.Exists(SettingsPath))
             {
                 var json = File.ReadAllText(SettingsPath);
-                return JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+                var loaded = JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+                var normalizedProfiles = new Dictionary<string, DeviceAudioProfile>(StringComparer.OrdinalIgnoreCase);
+                if (loaded.DeviceAudioProfiles != null)
+                {
+                    foreach (var (key, profile) in loaded.DeviceAudioProfiles)
+                    {
+                        if (!string.IsNullOrWhiteSpace(key) && profile != null)
+                            normalizedProfiles[key.Trim()] = profile.Snapshot();
+                    }
+                }
+                loaded.DeviceAudioProfiles = normalizedProfiles;
+                loaded.EqBands = DeviceAudioProfile.NormalizeEqBands(loaded.EqBands);
+                return loaded;
             }
         }
         catch { }
@@ -545,13 +624,13 @@ public static class AppSettingsService
                     return false;
                 string cmd = silent ? $"\"{exePath}\" --silent" : $"\"{exePath}\"";
                 key.SetValue(StartupValueName, cmd);
-                key.DeleteValue("CloudLitePlayer", throwOnMissingValue: false);
+
                 return IsLaunchAtStartupEnabled() && (IsLaunchAtStartupSilent() == silent);
             }
             else
             {
                 key.DeleteValue(StartupValueName, throwOnMissingValue: false);
-                key.DeleteValue("CloudLitePlayer", throwOnMissingValue: false);
+
                 return !IsLaunchAtStartupEnabled();
             }
         }
