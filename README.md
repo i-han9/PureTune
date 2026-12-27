@@ -9,12 +9,12 @@ PureTune 是一款专为追求**极致低资源占用、流畅动效与原生质
 
 ## 界面预览
 
-### 雅致红白主页
+### 纯质极简主页
 ![PureTune 主页](docs/screenshots/home.jpg)
 
-| 沉浸式双语歌词页 | 纯享封面模式 |
+| 沉浸式逐词歌词页 | Apple 风格歌单页 |
 | :---: | :---: |
-| ![沉浸式双语歌词页](docs/screenshots/lyrics.jpg) | ![纯享封面模式](docs/screenshots/cover-focus.jpg) |
+| ![沉浸式逐词歌词页](docs/screenshots/lyrics.jpg) | ![Apple 风格歌单页](docs/screenshots/playlist.jpg) |
 
 ---
 
