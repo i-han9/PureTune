@@ -971,12 +971,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ResetTracksScrollToTop()
-    {
-        if (FindDescendant<ScrollViewer>(TracksListBox) is ScrollViewer sv)
-            sv.ScrollToTop();
-    }
-
     private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
     {
         int count = VisualTreeHelper.GetChildrenCount(root);
@@ -5250,22 +5244,74 @@ public partial class MainWindow : Window
         await ExecuteSearchKeywordAsync(kw);
     }
 
-    private async Task ExecuteSearchKeywordAsync(string kw)
+    private string _searchKeyword = "";
+    private MusicSource _searchPlatform;
+    private readonly Dictionary<MusicSource, (List<TrackItem> Tracks, List<ArtistSuggestion> Artists)> _searchResults = [];
+    private readonly Dictionary<MusicSource, double> _searchOffsets = [];
+    private bool _searchPositionReady;
+
+    private async void SearchPlatform_Click(object sender, RoutedEventArgs e)
     {
+        var target = sender == SearchQQTab ? MusicSource.QQ : MusicSource.Netease;
+        if (_searchKeyword.Length == 0 || !_activeViewKey.StartsWith("search_", StringComparison.Ordinal)) return;
+        if (target == _searchPlatform && (_searchResults.ContainsKey(target) || _skeletonActive)) return;
+        await ExecuteSearchKeywordAsync(_searchKeyword, target, switching: true);
+    }
+
+    private async Task ExecuteSearchKeywordAsync(string kw, MusicSource? selected = null, bool switching = false)
+    {
+        _suggestCts?.Cancel();
+        SearchSuggestPopup.IsOpen = false;
         _searchCts?.Cancel();
         _searchCts?.Dispose();
         var cts = _searchCts = new CancellationTokenSource();
         var ct = cts.Token;
 
         SetSidebarDrawerOpen(false);
-        PushNavAction(() => ExecuteSearchKeywordAsync(kw));
+        if (!switching)
+        {
+            _searchResults.Clear();
+            _searchOffsets.Clear();
+        }
+        else if (_searchPositionReady && FindDescendant<ScrollViewer>(TracksListBox) is { } viewer)
+            _searchOffsets[_searchPlatform] = viewer.VerticalOffset;
+
+        _searchPositionReady = false;
+        _searchKeyword = kw;
+        var platform = _searchPlatform = selected ?? _activeSource;
+        // A tab changes this search only. It must not change the library account or add a back step.
+        if (switching) _currentNavAction = () => ExecuteSearchKeywordAsync(kw, platform);
+        else PushNavAction(() => ExecuteSearchKeywordAsync(kw, platform));
         UserPlaylistsList.SelectedItem = null;
-        var viewKey = $"search_{_activeSource}_{kw}";
+        _currentSourcePlaylistId = 0;
+        var viewKey = $"search_{platform}_{kw}";
         _activeViewKey = viewKey;
         UpdateNavIndicators();
-        bool isQQ = _activeSource == MusicSource.QQ;
-        ShowTrackView($"搜索：{kw}", isQQ ? "正在检索 QQ 音乐曲库..." : "正在检索网易云曲库...");
+        bool isQQ = platform == MusicSource.QQ;
+        string sourceName = isQQ ? "QQ 音乐" : "网易云音乐";
+        ShowTrackView($"搜索：{kw}", $"正在检索{sourceName}曲库...");
         PlaylistFilterBorder.Visibility = Visibility.Collapsed;
+        ViewCategoryBadge.Visibility = Visibility.Collapsed;
+        SearchPlatforms.Visibility = Visibility.Visible;
+        SearchQQTab.IsChecked = isQQ;
+        SearchNETab.IsChecked = !isQQ;
+        double target = isQQ ? 0 : 104;
+        double start = SearchLens.X;
+        SearchLens.BeginAnimation(TranslateTransform.XProperty, null);
+        SearchLens.X = target;
+        if (switching) SearchLens.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(start, target,
+            TimeSpan.FromMilliseconds(220)) { EasingFunction = SharedEaseOutQuart, FillBehavior = FillBehavior.Stop });
+
+        if (_searchResults.TryGetValue(platform, out var saved))
+        {
+            DisplayResults(saved.Tracks, saved.Artists);
+            return;
+        }
+
+        // Do not leave Play All targeting a previous tab while waiting or after a failed search.
+        _viewLikedPlaylistId = 0;
+        _allTracksInView = _currentTracks = [];
+        TracksListBox.ItemsSource = _currentTracks;
 
         // 立刻切换为轻量骨架屏（含艺人条占位），杜绝旧歌单闪现和后续布局跳动
         BeginTrackListSkeleton(includeArtistStrip: true);
@@ -5274,8 +5320,8 @@ public partial class MainWindow : Window
         {
             // 歌曲与艺人信息完全并行请求，缩短等待时间并保证同一帧落位无跳动
             var tracksTask = isQQ
-                ? _qq.SearchSongsAsync(kw, 40)
-                : _api.SearchSongsAsync(kw, 40);
+                ? _qq.SearchSongsAsync(kw, 40, ct)
+                : _api.SearchSongsAsync(kw, 40, ct);
             var suggestTask = isQQ
                 ? Task.FromResult(new SearchSuggestResult())
                 : _api.GetSearchSuggestAsync(kw, ct);
@@ -5354,31 +5400,33 @@ public partial class MainWindow : Window
 
             if (ct.IsCancellationRequested || _activeViewKey != viewKey) return;
 
-            // 先设置艺人区可见性再一次性提交歌曲并统一触发浮现动画 -> 彻底消除列表下移跳动
-            if (matchedArtists.Count > 0)
-            {
-                SearchArtistsList.ItemsSource = matchedArtists;
-                SearchArtistsSection.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                SearchArtistsSection.Visibility = Visibility.Collapsed;
-                SearchArtistsList.ItemsSource = null;
-            }
-
-            ViewSubtitleText.Text = $"找到 {tracks.Count} 首相关歌曲";
-            ReplaceCurrentTracks(tracks, animateReveal: true);
+            _searchResults[platform] = (tracks, matchedArtists);
+            DisplayResults(tracks, matchedArtists);
         }
-        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (_activeViewKey == viewKey)
-                EndTrackListSkeleton(animateReveal: false);
+            if (ct.IsCancellationRequested || _activeViewKey != viewKey) return;
+            EndTrackListSkeleton(animateReveal: false);
+            ViewSubtitleText.Text = $"{sourceName}搜索失败，点击平台重试";
             ShowToast($"搜索失败：{ex.Message}");
         }
         finally
         {
             EndLoading(loadingGen);
+        }
+
+        void DisplayResults(List<TrackItem> rows, List<ArtistSuggestion> artists)
+        {
+            SearchArtistsList.ItemsSource = artists;
+            SearchArtistsSection.Visibility = artists.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ViewSubtitleText.Text = $"{sourceName} · 找到 {rows.Count} 首相关歌曲";
+            ReplaceCurrentTracks(rows, animateReveal: true, initialOffset: _searchOffsets.GetValueOrDefault(platform));
+            // Before layout, this shared ScrollViewer can still report the previous tab's offset.
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (!ct.IsCancellationRequested && _activeViewKey == viewKey)
+                    _searchPositionReady = true;
+            }, DispatcherPriority.Loaded);
         }
     }
 
@@ -5401,6 +5449,8 @@ public partial class MainWindow : Window
         ListeningStatsView.Visibility = Visibility.Collapsed;
         SearchArtistsSection.Visibility = Visibility.Collapsed;
         SearchArtistsList.ItemsSource = null;
+        SearchPlatforms.Visibility = Visibility.Collapsed;
+        ViewCategoryBadge.Visibility = Visibility.Visible;
         TrackHeaderPanel.Visibility = Visibility.Visible;
         TrackListView.Visibility = Visibility.Visible;
         HeroActionRow.Visibility = Visibility.Visible;
@@ -5574,7 +5624,8 @@ public partial class MainWindow : Window
                 : t.Source == MusicSource.Netease && _likedSongIds.Contains(t.Id);
     }
 
-    private void ReplaceCurrentTracks(List<TrackItem> tracks, bool animateReveal = false, long likedPlaylistId = 0)
+    private void ReplaceCurrentTracks(List<TrackItem> tracks, bool animateReveal = false, long likedPlaylistId = 0,
+        double initialOffset = 0)
     {
         _viewLikedPlaylistId = likedPlaylistId;
         SyncLikedFlags(tracks);
@@ -5582,7 +5633,11 @@ public partial class MainWindow : Window
         _allTracksInView = tracks;
         AppendTotalDurationToSubtitle(tracks);
         ApplyPlaylistFilter(PlaylistFilterBox.Text);
-        ResetTracksScrollToTop();
+        if (FindDescendant<ScrollViewer>(TracksListBox) is { } viewer)
+        {
+            _globalSmoothScrolls.Remove(viewer);
+            viewer.ScrollToVerticalOffset(initialOffset);
+        }
         EndTrackListSkeleton(animateReveal: animateReveal);
         _ = WarmTrackThumbnailsAsync(_currentTracks, _activeViewKey, ++_thumbnailGeneration);
     }

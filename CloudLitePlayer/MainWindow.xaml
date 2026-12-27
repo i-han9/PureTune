@@ -293,6 +293,42 @@
 
                                     <!-- Category Kicker + Crisp Title + Tight Subtitle -->
                                     <StackPanel Grid.Row="0" VerticalAlignment="Center" Margin="0,2,0,8">
+                                        <Border Padding="3" x:Name="SearchPlatforms" Grid.Row="0" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,0,0,4" CornerRadius="18" Background="{DynamicResource ThemeSurfaceBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1">
+                                            <Grid>
+                                                <Border Width="104" Height="28" HorizontalAlignment="Left" CornerRadius="14" IsHitTestVisible="False"
+                                                        Background="{DynamicResource ThemeHoverBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1">
+                                                    <Border.RenderTransform><TranslateTransform x:Name="SearchLens"/></Border.RenderTransform>
+                                                </Border>
+                                                <StackPanel Orientation="Horizontal">
+                                                    <StackPanel.Resources>
+                                                        <Style TargetType="RadioButton">
+                                                            <Setter Property="Cursor" Value="Hand"/>
+                                                            <Setter Property="Foreground" Value="{DynamicResource ThemeTextSecondary}"/>
+                                                            <Setter Property="Template">
+                                                                <Setter.Value>
+                                                                    <ControlTemplate TargetType="RadioButton">
+                                                                        <Border x:Name="Lens" Background="Transparent" BorderThickness="1" CornerRadius="14" Width="104" Height="28">
+                                                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                                        </Border>
+                                                                        <ControlTemplate.Triggers>
+                                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                                <Setter TargetName="Lens" Property="Background" Value="{DynamicResource ThemeHoverBrush}"/>
+                                                                            </Trigger>
+                                                                            <Trigger Property="IsChecked" Value="True">
+                                                                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                                                                <Setter Property="Foreground" Value="{DynamicResource ThemeTextPrimary}"/>
+                                                                            </Trigger>
+                                                                        </ControlTemplate.Triggers>
+                                                                    </ControlTemplate>
+                                                                </Setter.Value>
+                                                            </Setter>
+                                                        </Style>
+                                                    </StackPanel.Resources>
+                                                    <RadioButton x:Name="SearchQQTab" Click="SearchPlatform_Click"><StackPanel Orientation="Horizontal"><Image Width="15" Height="15" Source="Assets/qq_icon.png" Margin="0,0,5,0"/><TextBlock Text="QQ 音乐"/></StackPanel></RadioButton>
+                                                    <RadioButton x:Name="SearchNETab" Click="SearchPlatform_Click"><StackPanel Orientation="Horizontal"><Image Width="15" Height="15" Source="Assets/netease_icon.png" Margin="0,0,5,0"/><TextBlock Text="网易云音乐"/></StackPanel></RadioButton>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
                                         <Border x:Name="ViewCategoryBadge" HorizontalAlignment="Left"
                                                 Background="Transparent" BorderThickness="0" Padding="0" Margin="0,0,0,3">
                                             <TextBlock x:Name="ViewCategoryBadgeText" Text="歌单" FontSize="11.5" FontWeight="SemiBold"
