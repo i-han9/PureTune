@@ -4188,6 +4188,72 @@
                         </Button.Template>
                         <TextBlock x:Name="DesktopLyricsLockBtnText" Text="鼠标穿透 · 关" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
                     </Button>
+                    <Button x:Name="LyricToolsButton" Style="{StaticResource IconButtonStyle}" Margin="8,0,0,0"
+                            Foreground="White" FontSize="12" Padding="8,6" Click="OpenLyricTools"
+                            Content="校时与匹配" ToolTip="调整歌词时间，或为本曲选择另一个歌词版本"/>
+                    <Popup x:Name="LyricToolsPopup" PlacementTarget="{Binding ElementName=LyricToolsButton}"
+                           Placement="Bottom" StaysOpen="False" AllowsTransparency="True" Closed="CloseLyricTools">
+                        <Border Background="#FB232327" Padding="16" CornerRadius="16" Width="378"
+                                BorderBrush="#38FFFFFF" BorderThickness="1" PreviewKeyDown="LyricTools_KeyDown">
+                            <StackPanel TextElement.Foreground="White">
+                                <StackPanel.Resources>
+                                    <Style TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
+                                        <Setter Property="Foreground" Value="White"/>
+                                        <Setter Property="Padding" Value="8,6"/>
+                                        <Setter Property="Margin" Value="2"/>
+                                    </Style>
+                                </StackPanel.Resources>
+                                <TextBlock Text="歌词校时" FontSize="15" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="LyricTotal" Margin="0,4,0,10" Foreground="#C0FFFFFF"/>
+                                <DockPanel>
+                                    <TextBlock Text="全局" VerticalAlignment="Center" Width="50"/>
+                                    <Button Content="提前 0.1 秒" Tag="-1" Click="Offset_Click"/>
+                                    <Button Content="延后 0.1 秒" Tag="1" Click="Offset_Click"/>
+                                    <Button x:Name="GlobalOffset" ToolTip="重置全局校时" Click="Offset_Click"/>
+                                </DockPanel>
+                                <DockPanel x:Name="SongOffsetPanel">
+                                    <TextBlock Text="本曲" VerticalAlignment="Center" Width="50"/>
+                                    <Button Content="提前 0.1 秒" Tag="-1" Click="SongOffset_Click"/>
+                                    <Button Content="延后 0.1 秒" Tag="1" Click="SongOffset_Click"/>
+                                    <Button x:Name="SongOffset" ToolTip="重置本曲校时" Click="SongOffset_Click"/>
+                                </DockPanel>
+                                <Border Height="1" Background="#35FFFFFF" Margin="0,12"/>
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="恢复默认" Click="RestoreLyrics_Click"/>
+                                    <TextBlock Text="匹配歌词" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <TextBlock x:Name="LyricSelection" TextTrimming="CharacterEllipsis" Margin="0,4,0,8" Foreground="#C0FFFFFF"/>
+                                <DockPanel>
+                                    <ComboBox x:Name="LyricPlatform" SelectedIndex="0" Width="92" Foreground="#202020">
+                                        <ComboBoxItem Content="网易云音乐"/>
+                                        <ComboBoxItem Content="QQ 音乐"/>
+                                    </ComboBox>
+                                    <Button DockPanel.Dock="Right" Content="搜索" Click="SearchLyrics_Click"/>
+                                    <TextBox x:Name="LyricQuery" Margin="6,0" Padding="4,2" Foreground="#202020"
+                                             VerticalContentAlignment="Center" MaxLength="120" AutomationProperties.Name="歌词搜索"/>
+                                </DockPanel>
+                                <TextBlock x:Name="LyricMatchStatus" TextWrapping="Wrap" Foreground="#C0FFFFFF" Margin="0,6"/>
+                                <ListBox x:Name="LyricCandidates" MaxHeight="160" Background="Transparent" Foreground="White"
+                                         BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                         HorizontalContentAlignment="Stretch">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button HorizontalContentAlignment="Left" Click="ChooseLyrics_Click" Padding="3,6">
+                                                <TextBlock TextTrimming="CharacterEllipsis">
+                                                    <Run Text="{Binding Name, Mode=OneWay}"/> · <Run Text="{Binding Artists, Mode=OneWay}"/>
+                                                    <Run Text="{Binding Album, Mode=OneWay}" Foreground="#B0FFFFFF"/>
+                                                </TextBlock>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                                <CheckBox x:Name="AutoLocalLyrics" Foreground="White" Margin="0,10,0,0"
+                                          Click="AutoLocalLyrics_Click" Content="本地歌曲无同名歌词时，联网匹配网易云歌词"/>
+                                <TextBlock Text="开启后会发送歌曲名和歌手名，不上传音乐文件。" FontSize="11"
+                                           TextWrapping="Wrap" Foreground="#BAFFFFFF" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </Popup>
                     <Button x:Name="WordByWordLyricsBtn" Margin="8,0,0,0" VerticalAlignment="Center"
                             Height="28" Padding="11,0" Cursor="Hand"
                             Background="#38FFFFFF" BorderBrush="#52FFFFFF"

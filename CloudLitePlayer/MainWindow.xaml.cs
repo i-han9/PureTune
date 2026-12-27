@@ -7216,16 +7216,18 @@ public partial class MainWindow : Window
 
     private async Task LoadLyricsAsync(TrackItem track, CancellationToken ct)
     {
-        var lines = track.Source == MusicSource.Local
-            ? await Task.Run(() => LocalMusicService.TryLoadLocalLyrics(track.ExternalId), ct)
-            : track.Source == MusicSource.QQ
-                ? await _qq.GetLyricsAsync(track.ExternalId, track.Id < 0 ? -track.Id : 0, ct)
-                : track.CloudSongId > 0
-                    ? await CloudLyrics.ResolveAsync(track, _api.GetLyricsAsync, _api.SearchSongsAsync, ct)
-                    : await _api.GetLyricsAsync(track.Id, ct);
+        var version = ++_lyricRequestVersion;
+        var lines = await ResolveLyricsAsync(track, ct);
         if (_lyricsEntrance != null) await WaitForLyricsEntranceAsync(ct);
-        if (ct.IsCancellationRequested || _lastUiTrack != (track.Source, track.Id)) return;
+        if (ct.IsCancellationRequested || version != _lyricRequestVersion || _lastUiTrack != (track.Source, track.Id)) return;
 
+        _originalLyrics = lines;
+        ApplyLyricSheet();
+    }
+
+    private void ApplyLyricSheet()
+    {
+        var lines = LyricTools.Shift(_originalLyrics, _settings.GlobalLyricOffsetSteps, SongLyricSteps);
         foreach (var line in lines)
         {
             line.ShowTranslation = _settings.ShowLyricsTranslation;
@@ -7379,6 +7381,9 @@ public partial class MainWindow : Window
             return;
         }
         _lastUiTrack = (track.Source, track.Id);
+        LyricToolsPopup.IsOpen = false;
+        _lyricTrack = track;
+        _originalLyrics = [];
         if (_lyricsBound) UnbindMainLyrics();
         _lyrics = [];
         _breaks = [];
@@ -8121,6 +8126,7 @@ public partial class MainWindow : Window
         (_isCoverFocusMode ? _settings.AutoHideOnCoverFocusPage : _settings.AutoHideOnLyricsPage);
 
     private bool HasOpenOverlayOrPopup() =>
+        LyricToolsPopup?.IsOpen == true ||
         QualityPopup?.IsOpen == true ||
         AddToPlaylistPopup?.IsOpen == true ||
         AudioDevicePopup?.IsOpen == true ||
@@ -8256,6 +8262,7 @@ public partial class MainWindow : Window
         if (!_isLyricsViewOpen) return;
         if (_isLyricsFullscreen)
             SetLyricsFullscreen(false);
+        LyricToolsPopup.IsOpen = false;
         _isLyricsViewOpen = false;
         SuspendImmersiveMotion();
         BreathDots.Visibility = Visibility.Collapsed;
