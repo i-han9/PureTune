@@ -7,8 +7,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../CloudLitePlayer/Services/PlaybackPreparation.cs" Link="PlaybackPreparation.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/TrialSnapshot.cs" Link="TrialSnapshot.cs" />
     <ProjectReference Include="../../CloudLitePlayer/CloudLitePlayer.csproj" />
   </ItemGroup>
 </Project>

@@ -9,9 +9,12 @@ internal sealed record TrialSnapshot(PlaybackCacheKey Key, string Account, Track
     internal bool IsValid(string? account, bool current, DateTimeOffset now) =>
         current && account != null && Account == account && now >= At && now - At < TimeSpan.FromMinutes(5);
 
-    internal static bool MayNotify(int mode, MusicSource source, MusicSource active, bool paid, bool verified) =>
-        verified && !paid && source is MusicSource.Netease or MusicSource.QQ &&
+    internal static bool InScope(int mode, MusicSource source, MusicSource active) =>
+        source is MusicSource.Netease or MusicSource.QQ &&
         (mode == 2 || mode == 1 && source == active);
+
+    internal static bool MayNotify(int mode, MusicSource source, MusicSource active, bool paid, bool verified) =>
+        verified && !paid && InScope(mode, source, active);
 
     internal static bool IsPreview(long expectedMs, double actualSeconds) =>
         expectedMs > 60000 && actualSeconds is >= 25 and <= 35;

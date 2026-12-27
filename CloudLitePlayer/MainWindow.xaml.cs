@@ -771,7 +771,7 @@ public partial class MainWindow : Window
     {
         // QQ 音乐如果留着登录票据，启动时先把昵称/头像准备好（本地有缓存就零网络）
         if (_qq.HasCookie)
-            _ = _qq.LoadProfileAsync();
+            _ = LoadQqProfileAsync();
 
         if (_activeSource == MusicSource.QQ)
         {
@@ -1194,7 +1194,7 @@ public partial class MainWindow : Window
 
     private async Task RefreshUserAndPlaylistsAsync(bool isAutoRetry = false)
     {
-        var user = await _api.RefreshUserProfileAsync();
+        var user = await LoadNeteaseProfileAsync();
         if (_api.LastProfileRefreshTransientError && (_api.HasSavedLoginTicket || user.IsLoggedIn || _userPlaylists.Count > 0))
         {
             if (!isAutoRetry && !_profileRetryScheduled)
@@ -1677,6 +1677,7 @@ public partial class MainWindow : Window
         if (_activeSource == MusicSource.QQ)
         {
             _qq.ClearCookie();
+            QqLoginChanged();
             _qqHeartSeeds.Clear();
             _qqLikedExternalIds.Clear();
             foreach (var k in _playlistMemoryCache.Keys.Where(k => k.StartsWith("qq_", StringComparison.Ordinal)).ToArray())
@@ -4774,6 +4775,7 @@ public partial class MainWindow : Window
 
                         if (state.Status == QqQrStatus.Success)
                         {
+                            QqLoginChanged();
                             QQCookieStatusText.Text = useWeChat ? "QQ 音乐（微信）：已登录" : "QQ 音乐：Cookie 已保存";
                             await _qq.LoadProfileAsync(ct);
                             ct.ThrowIfCancellationRequested();
@@ -4927,6 +4929,10 @@ public partial class MainWindow : Window
         {
             try
             {
+                if (_api.HasSavedLoginTicket && (!_api.CurrentUser.IsLoggedIn ||
+                    (_settings.NeteaseTrialReminder != 0 && !_api.CurrentUser.VipInfoLoaded)))
+                    await LoadNeteaseProfileAsync();
+                if (_isReallyExiting || _activeSource != MusicSource.Netease) return;
                 await ApplyUserProfileAsync(_api.CurrentUser);
                 UpdateSourceVisuals();
             }
@@ -4942,7 +4948,7 @@ public partial class MainWindow : Window
 
         // 本会话首次切换到 QQ 音乐（或资料缺失）时拉一次最新昵称、头像、VIP 身份与加密 UIN
         if (logged && (!_qq.ProfileSyncedThisSession || string.IsNullOrEmpty(_qq.Nickname) || string.IsNullOrEmpty(_qq.AvatarUrl)))
-            await _qq.LoadProfileAsync();
+            await LoadQqProfileAsync();
 
         UserNameText.Text = !logged
             ? "未登录 QQ 音乐"
@@ -5221,7 +5227,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void QQSaveCookie_Click(object sender, RoutedEventArgs e)
+    private async void QQSaveCookie_Click(object sender, RoutedEventArgs e)
     {
         var raw = (QQCookieBox.Text ?? string.Empty).Trim();
         if (raw.Length < 10)
@@ -5232,9 +5238,13 @@ public partial class MainWindow : Window
 
         if (_qq.SaveCookieString(raw))
         {
+            QqLoginChanged();
             QQCookieStatusText.Text = "QQ 音乐：Cookie 已保存";
             QQCookieBox.Text = string.Empty;
             ShowToast("QQ 音乐 Cookie 已保存，可以切到 QQ 源搜索了");
+            try { await LoadQqProfileAsync(); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { return; }
+            if (!_isReallyExiting) UpdateSourceVisuals();
         }
         else
         {
@@ -6225,6 +6235,7 @@ public partial class MainWindow : Window
 
     private void OnPlaybackOrderChanged()
     {
+        if (_trialTarget is { } target && _player.Queue.Count == 0) ClearTrialState(target.Source);
         if (!_installingHeartbeat && _heartbeatQueue != null)
         {
             if (_player.Mode == PlayMode.Heartbeat) CheckHeartbeatTrack(_player.CurrentTrack);
@@ -6238,7 +6249,10 @@ public partial class MainWindow : Window
 
     private void InvalidatePlaybackArtifacts(MusicSource source, bool sessionOnly = false)
     {
-        ClearTrialState(source);
+        if (!sessionOnly || (_trialTarget?.Source == source && _trialLoginStamp != _api.LoginStamp))
+            ClearTrialState(source);
+        else
+            RefreshTrialIndicators();
         if (!sessionOnly && _player.CurrentTrack?.Source == source)
             _reconnectCts?.Cancel();
         bool Affected(PlaybackCacheKey key) => sessionOnly
@@ -6524,12 +6538,11 @@ public partial class MainWindow : Window
                         TrimBufferedAudio(buffered.Key);
                         return buffered;
                     }, IsPlaybackCurrent, ct);
-                if (resolved.AccessRestricted && !ct.IsCancellationRequested && IsPlaybackCurrent(resolved.Key))
-                    NoteRestriction(track, resolved.Key);
+                bool notified = resolved.AccessRestricted && !ct.IsCancellationRequested && NoteRestriction(track, resolved.Key);
                 if (string.IsNullOrEmpty(resolved.Url))
                 {
                     // 最终本地开流失败由 PlaybackError 处理；旧会话产物由准备流程重试。
-                    if (!openFailed)
+                    if (!openFailed && !notified)
                         ShowToast(resolved.Error ?? $"《{track.Name}》暂无可用播放地址（可能需要 VIP 或版权受限）");
                     return;
                 }
@@ -6636,6 +6649,7 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task OnGaplessTrackAdvancedAsync(TrackItem track)
     {
+        BeginTrialObservation(track);
         ++_prefetchRevision;
         _qualityChangeCts?.Cancel();
         _actualQualityTrackId = track.Id;
@@ -6716,10 +6730,10 @@ public partial class MainWindow : Window
                 return started ? buffered : buffered with { Url = null };
             }, IsPlaybackCurrent, ct);
         if (ct.IsCancellationRequested || IsStaleFallback(track, cts) || !IsPlaybackCurrent(prepared.Key)) return false;
-        if (prepared.AccessRestricted) NoteRestriction(track, prepared.Key);
+        bool notified = prepared.AccessRestricted && NoteRestriction(track, prepared.Key);
         if (string.IsNullOrEmpty(prepared.Url) || !File.Exists(prepared.Url))
         {
-            if (!openFailed) ShowToast(prepared.Error ?? $"《{track.Name}》缓冲失败，请检查网络");
+            if (!openFailed && !notified) ShowToast(prepared.Error ?? $"《{track.Name}》缓冲失败，请检查网络");
             return false;
         }
         _bufferedAudio[prepared.Key] = new(prepared.Url, prepared.ActualQuality, prepared.ReplayGainDb, prepared.ReplayPeak);
@@ -12427,6 +12441,7 @@ public partial class MainWindow : Window
         if (_qq.HasCookie)
         {
             _qq.ClearCookie();
+            QqLoginChanged();
             _qqHeartSeeds.Clear();
             _qqLikedExternalIds.Clear();
             if (_activeSource == MusicSource.QQ)

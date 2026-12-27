@@ -77,6 +77,7 @@ public sealed class QQMusicApiClient : IDisposable
 
     // 本次登录实际取到会员标识列表后，才允许显示非会员提示。
     private string? _checkedProfile;
+    private int _membershipCheck;
     internal bool HasCheckedMembership => _checkedProfile != null && _checkedProfile == AccountCacheKey;
 
     /// <summary>VIP 身份文案（如「绿钻 VIP」「超级会员」）。</summary>
@@ -213,8 +214,11 @@ public sealed class QQMusicApiClient : IDisposable
         // 1) 首选 UnifiedHomepageSrv.GetHomepageHeader：微信/QQ 登录都能返回真实昵称、头像、EncryptedUin 与 VIP 图标
         try
         {
+            int check = Interlocked.Increment(ref _membershipCheck);
+            _checkedProfile = null;
             using var hpDoc = await PostPublicAsync("music.UnifiedHomepage.UnifiedHomepageSrv", "GetHomepageHeader",
                 new Dictionary<string, object?>(), ct);
+            if (check != Volatile.Read(ref _membershipCheck) || ct.IsCancellationRequested) return false;
 
             int hpCode = GetInt(hpDoc.RootElement, "req_1", "code");
             if (IsUnauthenticatedCode(hpCode))
@@ -239,8 +243,8 @@ public sealed class QQMusicApiClient : IDisposable
                 }
 
                 ParseVipFromHomepageInfo(info);
-                if ((TryPath(info, out var icons, "NewIconInfo", "iconlist") ||
-                     TryPath(info, out icons, "Icons")) && icons.ValueKind == JsonValueKind.Array)
+                if ((TryPath(info, out var icons, "NewIconInfo", "iconlist") && icons.ValueKind == JsonValueKind.Array) ||
+                    (TryPath(info, out icons, "Icons") && icons.ValueKind == JsonValueKind.Array))
                     _checkedProfile = AccountCacheKey;
             }
         }
@@ -500,6 +504,7 @@ public sealed class QQMusicApiClient : IDisposable
     {
         if (!ApplyCookieString(raw))
             return false;
+        Interlocked.Increment(ref _membershipCheck);
         _checkedProfile = null;
 
         if (_persistStateEnabled)
@@ -630,6 +635,7 @@ public sealed class QQMusicApiClient : IDisposable
         _musickeyCreateTime = 0;
         _lastRefreshFailureUtc = DateTime.MinValue;
         _lastRefreshSuccessUtc = DateTime.MinValue;
+        Interlocked.Increment(ref _membershipCheck);
         _checkedProfile = null;
         _isVip = false;
         _vipLabel = string.Empty;

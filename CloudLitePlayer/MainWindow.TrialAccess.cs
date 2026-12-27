@@ -12,6 +12,30 @@ public partial class MainWindow
     private TrackItem? _trialTarget;
     private bool _trialObserved;
     private bool _checkingAccess;
+    private long _trialObservation;
+    private long _trialLoginStamp;
+    private Task<UserProfile>? _neteaseProfile;
+    private long _neteaseProfileStamp;
+    private Task<bool>? _qqProfile;
+
+    // 启动、切换平台和首曲受限时共享尚未完成的资料请求。退出或换号后不复用。
+    private Task<UserProfile> LoadNeteaseProfileAsync()
+    {
+        long stamp = _api.LoginStamp;
+        if (_neteaseProfile is { IsCompleted: false } && _neteaseProfileStamp == stamp) return _neteaseProfile;
+        _neteaseProfileStamp = stamp;
+        return _neteaseProfile = _api.RefreshUserProfileAsync();
+    }
+
+    private Task<bool> LoadQqProfileAsync() => _qqProfile is { IsCompleted: false }
+        ? _qqProfile : _qqProfile = _qq.LoadProfileAsync();
+
+    private void QqLoginChanged()
+    {
+        _qqProfile = null;
+        _playbackRevisions.Advance(MusicSource.QQ);
+        InvalidatePlaybackArtifacts(MusicSource.QQ);
+    }
 
     private int TrialMode(MusicSource source) =>
         source == MusicSource.QQ ? _settings.QqTrialReminder : _settings.NeteaseTrialReminder;
@@ -26,7 +50,7 @@ public partial class MainWindow
         }
         var user = _api.CurrentUser;
         return TrialSnapshot.MayNotify(TrialMode(source), source, _activeSource,
-            user.IsSvip || user.VipType > 0, user.IsLoggedIn && user.VipInfoLoaded)
+            user.IsSvip || user.VipType > 0, user.IsLoggedIn && user.TrialMembershipKnown)
             ? user.UserId.ToString() : null;
     }
 
@@ -42,6 +66,8 @@ public partial class MainWindow
     private void BeginTrialObservation(TrackItem track)
     {
         StopTrialChecks();
+        ++_trialObservation;
+        _trialLoginStamp = track.Source == MusicSource.Netease ? _api.LoginStamp : 0;
         _trialTarget = track;
         _trialObserved = false;
         if (CurrentTrial() is { } previous) ScheduleTrialChecks(previous);
@@ -65,10 +91,17 @@ public partial class MainWindow
         _trialTarget is { } target && RecentTrial(target.Source) is { } entry &&
         entry.Key.IsTrack(target) && entry.Track.ExternalId == target.ExternalId ? entry : null;
 
-    private void NoteRestriction(TrackItem track, PlaybackCacheKey key)
+    private bool NoteRestriction(TrackItem track, PlaybackCacheKey key, bool allowProfileCheck = true)
     {
         if (!ReferenceEquals(_trialTarget, track) || !IsPlaybackCurrent(key) || _isReallyExiting ||
-            TrialAccount(track.Source) is not { } account) return;
+            (track.Source == MusicSource.Netease && _trialLoginStamp != _api.LoginStamp) ||
+            !TrialSnapshot.InScope(TrialMode(track.Source), track.Source, _activeSource)) return false;
+        if (TrialAccount(track.Source) is not { } account)
+        {
+            // 资料未到之前保留普通错误，不以缓存资料推断用户是否为会员。
+            if (allowProfileCheck) _ = ReevaluateRestrictionAsync(track, key, _trialObservation);
+            return false;
+        }
         var previous = CurrentTrial();
         var item = new TrialSnapshot(key, account, track, DateTimeOffset.UtcNow);
         _trialSnapshots[track.Source] = item;
@@ -76,6 +109,34 @@ public partial class MainWindow
         if (previous is not { Playable: false })
             ShowToast("本曲播放受限，可在官方 App 查看免费听活动。领取后点右上角检查");
         ScheduleTrialChecks(item);
+        return true;
+    }
+
+    private async Task ReevaluateRestrictionAsync(TrackItem track, PlaybackCacheKey key, long observation)
+    {
+        try
+        {
+            if (track.Source == MusicSource.QQ && _qq.HasCookie && !_qq.HasCheckedMembership)
+                await LoadQqProfileAsync();
+            else if (track.Source == MusicSource.Netease && _api.HasSavedLoginTicket &&
+                !_api.CurrentUser.TrialMembershipKnown && !_api.CurrentUser.IsSvip && _api.CurrentUser.VipType <= 0)
+                await LoadNeteaseProfileAsync();
+            else return;
+
+            await Task.Yield();
+            if (_isReallyExiting || observation != _trialObservation || !ReferenceEquals(_trialTarget, track)) return;
+            // 同一保存票据首次拿到用户 ID 会使播放地址缓存失效。仅允许同一次登录的观察继续。
+            if (track.Source == MusicSource.Netease)
+            {
+                if (_trialLoginStamp != _api.LoginStamp) return;
+                key = key with { NeteaseSessionRevision = _api.SessionRevision };
+            }
+            NoteRestriction(track, key, allowProfileCheck: false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // 用户资料暂不可用时保持静默。
+        }
     }
 
     private void NotePlayable(TrialSnapshot item)
@@ -165,6 +226,7 @@ public partial class MainWindow
     {
         if (_trialTarget?.Source == source)
         {
+            ++_trialObservation;
             StopTrialChecks();
             _trialTarget = null;
         }
