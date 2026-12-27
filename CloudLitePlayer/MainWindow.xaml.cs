@@ -6312,12 +6312,12 @@ public partial class MainWindow : Window
 
         var errorMsg = resolution.FailureReason switch
         {
-            NeteaseApiClient.SongUrlFailureReason.VipRequired => _api.CurrentUser.IsLoggedIn
-                ? $"《{track.Name}》为会员/付费曲目，当前账号暂无完整版播放权限"
-                : $"《{track.Name}》需要登录网易云音乐 VIP 账号后收听",
-            NeteaseApiClient.SongUrlFailureReason.CopyrightOrUnavailable => $"《{track.Name}》暂无版权或官方已下架",
+            NeteaseApiClient.SongUrlFailureReason.VipRequired => resolution.PreviewSeconds is int seconds
+                ? $"《{track.Name}》仅可试听 {seconds} 秒，未获得完整播放权限"
+                : $"《{track.Name}》仅提供试听，未获得完整播放权限",
+            NeteaseApiClient.SongUrlFailureReason.CopyrightOrUnavailable => $"网易云音乐未返回《{track.Name}》的可播放地址，具体原因未确认",
             NeteaseApiClient.SongUrlFailureReason.RateLimitedOrRisk => "网易云接口触发限流或安全风控，请稍后再试",
-            NeteaseApiClient.SongUrlFailureReason.NetworkOrPolicyError => $"《{track.Name}》音频连接失败，请检查网络或代理设置",
+            NeteaseApiClient.SongUrlFailureReason.NetworkOrPolicyError => $"《{track.Name}》音频服务或网络连接异常，请稍后重试",
             _ => $"《{track.Name}》暂无可用播放地址"
         };
         return new(key, null, Error: errorMsg);
