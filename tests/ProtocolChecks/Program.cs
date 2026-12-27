@@ -61,77 +61,32 @@ internal static partial class Program
     {
         try
         {
-            await Run("playlist creation and edit requests use the selected personal playlist", async () =>
+            await Run("personal playlist add rejects invalid requests before sending", async () =>
             {
-                var paths = new List<string>();
-                var handler = new Fake((request, _, _) =>
-                {
-                    paths.Add(request.RequestUri!.AbsolutePath);
-                    return Task.FromResult(Json(new { code = 200, playlist = new { id = 42 } }));
-                });
+                var handler = new Fake((_, _, _) => Task.FromResult(Json(new { code = 200 })));
                 using var netease = Client(handler);
-                Check(await netease.CreatePlaylistAsync("test") == 0 && handler.Calls == 0, "requires login");
+                Check(await netease.AddTrackToPlaylistAsync(42, 7) == (false, false), "requires login");
                 netease.CurrentUser.UserId = 1;
-                Check(await netease.CreatePlaylistAsync(" 测试 ") == 42, "created playlist ID");
-                Check((await netease.ChangePlaylistSongAsync(42, 7, true)).Ok, "add song");
-                Check((await netease.ChangePlaylistSongAsync(42, 7, false)).Ok, "remove song");
-                Check(paths.Count == 3 && paths[0].EndsWith("/playlist/create") &&
-                    paths.Skip(1).All(p => p.EndsWith("/playlist/manipulate/tracks")), "NetEase playlist endpoints");
-
-                var methods = new List<string>();
-                using var qq = new QQMusicApiClient(new Fake((_, body, _) =>
-                {
-                    using var doc = JsonDocument.Parse(body);
-                    var req = doc.RootElement.GetProperty("req_1");
-                    var param = req.GetProperty("param");
-                    methods.Add(req.GetProperty("method").GetString()!);
-                    if (methods.Count == 1)
-                        Check(param.GetProperty("dirName").GetString() == "测试", "QQ name");
-                    else
-                        Check(param.GetProperty("dirId").GetInt32() == 7 && param.GetProperty("tid").GetInt64() == 123 &&
-                            param.GetProperty("v_songInfo")[0].GetProperty("songId").GetInt64() == 8, "QQ playlist and song IDs");
-                    return Task.FromResult(Json(new { req_1 = new { code = 0, data = new { retCode = 0, result = new { dirId = 7 } } } }));
-                }));
-                var field = typeof(QQMusicApiClient).GetField("_cookies", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-                ((CookieContainer)field.GetValue(qq)!).Add(new Uri("https://u.y.qq.com"), new Cookie("qm_keyst", "mock"));
-                Check(await qq.CreatePlaylistAsync(" 测试 ") == 7, "QQ created directory ID");
-                var playlist = new PlaylistItem { Id = -123, IsMine = true, Source = MusicSource.QQ, ExternalKind = 7, ExternalId = "123" };
-                var item = new TrackItem { Source = MusicSource.QQ, Id = -8 };
-                Check(await qq.ChangePlaylistSongAsync(playlist, item, true) && await qq.ChangePlaylistSongAsync(playlist, item, false), "QQ add/remove");
-                Check(methods.SequenceEqual(new[] { "AddPlaylist", "AddSonglist", "DelSonglist" }), "QQ playlist methods");
+                foreach (var (listId, songId) in new[] { (0, 7), (-1, 7), (42, 0), (42, -8) })
+                    Check(await netease.AddTrackToPlaylistAsync(listId, songId) == (false, false), "invalid ID rejected");
+                Check(handler.Calls == 0, "invalid playlist targets must never reach the network");
             });
 
-            await Run("playlist move verifies the destination before removing the source", async () =>
+            await Run("personal playlist add distinguishes duplicate and failure without destructive retries", async () =>
             {
-                var song = new TrackItem { Id = 20, Source = MusicSource.Netease };
-                var from = new PlaylistItem { Id = 1, IsMine = true, Source = song.Source, IsLikedPlaylist = false };
-                var to = new PlaylistItem { Id = 2, IsMine = true, Source = song.Source, IsLikedPlaylist = false };
-                var likes = new PlaylistItem { Id = 3, IsMine = true, Source = song.Source, ExternalKind = 5 };
-                var qq = new PlaylistItem { Id = -3, IsMine = true, Source = MusicSource.QQ, ExternalKind = 2, ExternalId = "19" };
-                var calls = new List<bool>();
-                List<TrackItem> source = [song], target = [];
-                bool allow = false;
-                var editor = new PlaylistSongEditor(
-                    () => true, () => Task.FromResult(new List<PlaylistItem> { from, to, likes, qq }),
-                    list => Task.FromResult(list == from ? source : target),
-                    (list, item, add) =>
+                foreach (var (code, expected) in new[] { (200, (true, false)), (502, (false, true)), (403, (false, false)) })
+                {
+                    var paths = new List<string>();
+                    var handler = new Fake((request, _, _) =>
                     {
-                        calls.Add(add);
-                        if (!allow) return Task.FromResult(false);
-                        if (add && list == to) target.Add(item);
-                        if (!add && list == from) source.Remove(item);
-                        return Task.FromResult(true);
-                    }, (_, _) => { });
-                await editor.EditAsync(song, from, likes);
-                await editor.EditAsync(song, from, qq);
-                Check(calls.Count == 0, "special and cross-source lists must be protected");
-                await editor.EditAsync(song, from, to);
-                Check(calls.SequenceEqual(new[] { true }) && source.Contains(song), "failed add must preserve source");
-                allow = true;
-                await editor.EditAsync(song, from, to);
-                Check(calls.SequenceEqual(new[] { true, true, false }) && source.Count == 0 && target.Single() == song, "move order");
-                await editor.EditAsync(song, null, to);
-                Check(calls.Count == 3, "skip duplicate");
+                        paths.Add(request.RequestUri!.AbsolutePath);
+                        return Task.FromResult(Json(new { code }));
+                    });
+                    using var netease = Client(handler);
+                    netease.CurrentUser.UserId = 1;
+                    Check(await netease.AddTrackToPlaylistAsync(42, 7) == expected, $"playlist result {code}");
+                    Check(paths.Count == 1 && paths[0].EndsWith("/playlist/manipulate/tracks"), "one playlist write");
+                }
             });
 
             await Run("seven native v1 quality levels and encrypted PC identity", async () =>

@@ -1683,16 +1683,18 @@ public class NeteaseApiClient : IDisposable
             return (false, false);
         try
         {
-            using var doc = await PostWeApiAsync("/weapi/playlist/manipulate/tracks", new
+            // 502 in the response body means this playlist already contains the track.
+            // HTTP failures and all other endpoints retain the normal error handling.
+            using var doc = await PostWeApiWithCookiesAsync("/weapi/playlist/manipulate/tracks", new
             {
                 op = add ? "add" : "del",
                 pid = playlistId,
                 trackIds = $"[{trackId}]",
                 imme = "true"
-            }, ct);
+            }, SessionCookies(), ct, 502);
             int code = doc.RootElement.TryGetProperty("code", out var c) ? c.GetInt32() : 0;
             if (code == 200) return (true, false);
-            if (code == 502) return (false, true);
+            if (add && code == 502) return (false, true);
             return (false, false);
         }
         catch
