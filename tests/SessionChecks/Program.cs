@@ -142,6 +142,7 @@ internal static class Program
 
     private static async Task Main()
     {
+        AppContext.SetSwitch("CloudLitePlayer.DisableDiagnosticLog", true);
         await CheckQueueAsync();
         await CheckQqAsync();
         await CheckQqAccountChangesAsync();
