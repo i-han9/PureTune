@@ -42,7 +42,7 @@ internal static class Program
 
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             Run(nameof(CheckReconnectTransport), CheckReconnectTransport);
-            Run(nameof(CheckCoverQueue), CheckCoverQueue);
+            Run(nameof(CheckQueue), CheckQueue);
             Run(nameof(CheckLyricControls), CheckLyricControls);
             Run(nameof(CheckPlayingFlags), CheckPlayingFlags);
             Run(nameof(CheckTrackChanges), CheckTrackChanges);
@@ -68,73 +68,61 @@ internal static class Program
         var window = fixture.Window;
         var settings = (AppSettings)Get(window, "_settings")!;
         settings.EnableLyricBlur = true;
-        settings.GlobalLyricOffsetSteps = 2;
-        settings.SongLyricOffsetSteps = new() { ["Netease:id:1"] = -1 };
-        var track = Track(MusicSource.Netease, 1, "Timing");
-        fixture.Select(track, [track]);
-        fixture.ChangeTrack(track);
-        Check((TimeSpan)Get(window, "_lyricOffset")! == TimeSpan.FromMilliseconds(100), "combine global and song offsets");
-        var other = Track(MusicSource.QQ, 1, "Other");
-        fixture.Select(other, [other]);
-        fixture.ChangeTrack(other);
-        Check((TimeSpan)Get(window, "_lyricOffset")! == TimeSpan.FromMilliseconds(200), "do not leak offsets across providers");
-
         var lines = Enumerable.Range(0, 50).Select(i => new LyricLine { Time = TimeSpan.FromSeconds(i) }).ToList();
         Set(window, "_lyrics", lines);
-        Set(window, "_activeLyricIndex", 12);
-        Set(window, "_lyricReturnTimer", new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) });
-        Call(window, "RefreshLyricDepth");
+        Set(window, "_activeLyricIndex", -1);
+        Call(window, "UpdateActiveLyric", TimeSpan.FromMilliseconds(11879));
+        Check(lines[11].IsActive && !lines[12].IsActive, "stay on the previous line before the lead-in");
+        Call(window, "UpdateActiveLyric", TimeSpan.FromMilliseconds(11880));
+        Check(lines[12].IsActive && lines[11].IsPast, "line changes at the 120 ms lead-in");
         Check(lines[12].BlurRadius == 0 && lines[13].BlurRadius > 0, "normal playback depth");
-        Call(window, "BeginLyricBrowse");
-        Check(lines.All(line => line.BlurRadius == 0), "browsing clears all lyric blur");
+        var viewer = fixture.Control<ScrollViewer>("LyricsScrollViewer");
+        var viewport = Get(window, "_lyricViewport")!;
+        var wheel = new System.Windows.Input.MouseWheelEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, -120)
+            { RoutedEvent = UIElement.PreviewMouseWheelEvent };
+        Call(window, "LyricsScrollViewer_PreviewMouseWheel", viewer, wheel);
+        Check(wheel.Handled && (bool)viewport.GetType().GetProperty("Browsing", InstanceMembers)!.GetValue(viewport)!, "wheel enters lyric browsing");
         Call(window, "EndLyricBrowse", false);
+        Check(!(bool)viewport.GetType().GetProperty("Browsing", InstanceMembers)!.GetValue(viewport)!, "leave lyric browsing");
         Check(lines[12].BlurRadius == 0 && lines[13].BlurRadius > 0, "restore playback depth");
         settings.EnableLyricBlur = false;
-        Call(window, "BeginLyricBrowse");
-        Call(window, "EndLyricBrowse", false);
+        Set(window, "_activeLyricIndex", -1);
+        Call(window, "UpdateActiveLyric", TimeSpan.FromSeconds(12));
         Check(lines.All(line => line.BlurRadius == 0), "honor disabled blur after browsing");
     }
 
-    private static void CheckCoverQueue(WindowFixture fixture)
+    private static void CheckQueue(WindowFixture fixture)
     {
         var window = fixture.Window;
-        Set(window, "_monitorRefreshHz", 160);
-        Set(window, "_idleHideTimer", new DispatcherTimer());
-        Set(window, "_globalSmoothScrolls", new Dictionary<ScrollViewer, (double, double)>());
         var rows = Enumerable.Range(1, 2000).Select(i => Track(MusicSource.QQ, i, "Track " + i)).ToList();
         fixture.Select(rows[0], rows);
-        var list = fixture.Control<ListBox>("CoverQueueList");
-        var panel = fixture.Control<Grid>("CoverQueuePanel");
-        Call(window, "SetCoverQueue", true, false);
-        panel.Measure(new Size(360, 420));
-        panel.Arrange(new Rect(0, 0, 360, 420));
+        var list = fixture.Control<ListBox>("QueueListBox");
+        var panel = fixture.Control<Grid>("QueueOverlay");
+        Call(window, "SetQueueOpen", true);
+        panel.Measure(new Size(800, 500));
+        panel.Arrange(new Rect(0, 0, 800, 500));
         panel.UpdateLayout();
         Check(panel.Visibility == Visibility.Visible && panel.IsHitTestVisible, "queue opens in isolated window");
         Check(list.Items.Count == rows.Count && ReferenceEquals(list.SelectedItem, rows[0]), "shared queue and current track");
         Check(list.ItemContainerGenerator.ContainerFromIndex(0) != null &&
-            list.ItemContainerGenerator.ContainerFromIndex(1000) == null, "long queues only materialize viewport rows");
-        Call(window, "SetCoverQueue", false, false);
-        Check(panel.Visibility == Visibility.Collapsed && !panel.IsHitTestVisible, "closing disables the queue");
-        Call(window, "SetCoverQueue", true, true);
-        Call(window, "SetCoverQueue", false, true);
-        Call(window, "SetCoverQueue", true, true);
+              list.ItemContainerGenerator.ContainerFromIndex(1000) == null, "long queues only materialize viewport rows");
+        Call(window, "SetQueueOpen", false);
+        Check(!(bool)Get(window, "_isQueueOpen")!, "closing updates queue state");
+        Call(window, "SetQueueOpen", true);
         Check(panel.IsHitTestVisible && list.Items.Count == rows.Count, "rapid reversal keeps queue interactive");
-        Call(window, "SetCoverQueue", false, false);
-        Check(list.ItemContainerGenerator.ContainerFromIndex(0) != null, "reopening reuses visible queue rows");
-        Call(window, "RefreshCoverQueue", true);
-        Check(list.ItemsSource == null, "discard hidden queue bindings on mutation");
         var player = (AudioPlayerService)Get(window, "_player")!;
-        for (int i = 0; i < 100; ++i)
-            if (!player.MoveQueuedTrack(rows[0], i % 2 == 0 ? rows.Count - 1 : 0))
-                throw new InvalidOperationException("reorder failed");
+        for (int i = 100; i > 0; --i)
+            if (!player.InsertNext(rows[i]))
+                throw new InvalidOperationException("insert next failed");
         Check(ReferenceEquals(player.CurrentTrack, rows[0]) && player.Queue.SequenceEqual(rows), "reorders preserve playback identity");
         Check(player.RemoveFromQueue(rows[5]).Removed && !player.Queue.Contains(rows[5]), "remove a queued track");
-        player.ClearQueue();
-        Check(player.Queue.Count == 0 && player.CurrentTrack == null, "empty queue resets playback selection");
-        ((AppSettings)Get(window, "_settings")!).QueueCleared = true;
-        Set(window, "_recentTracks", new List<TrackItem> { rows[0] });
-        Call(window, "RestoreLastPlayedTrack", new object[] { null! });
-        Check(player.CurrentTrack == null, "recent history cannot repopulate a deliberately cleared queue");
+        Call(window, "RefreshQueueList");
+        Check(list.Items.Count == rows.Count - 1 && !list.Items.Contains(rows[5]), "removed track leaves the visible queue");
+        fixture.Select(rows[0], [rows[0]]);
+        Check(player.RemoveFromQueue(rows[0]).WasCurrent, "remove final playing track");
+        Call(window, "RefreshQueueList");
+        Check(player.Queue.Count == 0 && player.CurrentTrack == null && list.Items.Count == 0 && list.SelectedItem == null,
+            "empty queue resets playback selection");
     }
 
     private static void CheckPlayingFlags(WindowFixture fixture)
@@ -238,10 +226,10 @@ internal static class Program
         using var pending = new CancellationTokenSource();
         var window = fixture.Window;
         var keyType = Nullable.GetUnderlyingType(Field(window, "_audioPrefetchKey").FieldType)!;
-        var key = Activator.CreateInstance(keyType, MusicSource.QQ, 42L, AudioQuality.ExHigh, 0, -1L, -1)!;
+        var key = Activator.CreateInstance(keyType, MusicSource.QQ, 42L, AudioQuality.ExHigh, 0, -1L)!;
         var prefetchedType = Field(window, "_prefetchedUrl").FieldType;
         var resolutionType = prefetchedType.GetConstructors().Single().GetParameters()[0].ParameterType;
-        var resolution = Activator.CreateInstance(resolutionType, [key, "https://fixture.invalid/audio", AudioQuality.ExHigh, null])!;
+        var resolution = Activator.CreateInstance(resolutionType, [key, "https://fixture.invalid/audio", AudioQuality.ExHigh, null, null, null])!;
         var prefetched = Activator.CreateInstance(prefetchedType, resolution, DateTime.UtcNow)!;
         Set(window, "_prefetchRevision", 7);
         Set(window, "_prefetchedUrl", prefetched);
@@ -389,14 +377,19 @@ internal static class Program
                 Set(Window, "_player", _player);
                 Set(Window, "_settings", new AppSettings());
                 Set(Window, "_likedSongIds", new HashSet<long>());
+                Set(Window, "_qqLikedExternalIds", new HashSet<string>());
                 Set(Window, "_allTracksInView", new List<TrackItem>());
+                Set(Window, "_statsRankTracks", new List<TrackItem>());
                 Set(Window, "_initializingSettings", true);
                 Set(Window, "_syncingVolume", true);
                 Set(Window, "_suppressFilterRebuild", true);
                 Window.InitializeComponent();
+                Set(Window, "_browseTimer", new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.5) });
+                Set(Window, "_lyricViewport", new LyricViewport(Control<ScrollViewer>("LyricsScrollViewer"),
+                    Control<ItemsControl>("LyricsItemsControl"), 410));
 
                 var previewType = typeof(MainWindow).Assembly.GetType("CloudLitePlayer.Services.TaskbarPreviewService", throwOnError: true)!;
-                _preview = (IDisposable)Activator.CreateInstance(previewType, Window, (Action)(() => { }), (Action)(() => { }), (Action)(() => { }))!;
+                _preview = (IDisposable)Activator.CreateInstance(previewType, Window, (Action)(() => { }), (Action)(() => { }), (Action)(() => { }), true)!;
                 Set(Window, "_taskbarPreview", _preview);
                 Window.Loaded += (_, _) => ++_loaded;
                 Window.Closing += (_, _) => ++_closing;

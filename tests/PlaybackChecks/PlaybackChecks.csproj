@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
@@ -12,5 +13,7 @@
     <Compile Include="../../CloudLitePlayer/Services/AudioPlayerService.cs" Link="Production/AudioPlayerService.cs" />
     <Compile Include="../../CloudLitePlayer/Services/BassGaplessEngine.cs" Link="Production/BassGaplessEngine.cs" />
     <Compile Include="../../CloudLitePlayer/Services/LocalMusicMetadataReader.cs" Link="Production/LocalMusicMetadataReader.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/AudioEqualizerDsp.cs" Link="Production/AudioEqualizerDsp.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/AudioSpatialDsp.cs" Link="Production/AudioSpatialDsp.cs" />
   </ItemGroup>
 </Project>
