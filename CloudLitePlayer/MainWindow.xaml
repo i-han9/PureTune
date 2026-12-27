@@ -2864,6 +2864,12 @@
                             <TranslateTransform x:Name="SidebarLibraryTranslate" Y="0"/>
                         </ScrollViewer.RenderTransform>
                         <StackPanel Margin="0,0,0,8" HorizontalAlignment="Stretch">
+                            <Button x:Name="ManagePlaylistsButton" Style="{StaticResource NavButtonStyle}" Height="30"
+                                    HorizontalContentAlignment="Left" Padding="14,0" Margin="4,0" Click="ManagePlaylists_Click"
+                                    ToolTip="打开本机歌单，或新建本机和云端歌单">
+                                <TextBlock Text="＋  新建 / 本机歌单" FontSize="12" Foreground="{DynamicResource ThemeTextPrimary}"
+                                           TextTrimming="CharacterEllipsis"/>
+                            </Button>
                             <!-- Section 1: 我创建的歌单 (Left-aligned label + right-aligned chevron, zero overlap!) -->
                             <Button x:Name="CreatedHeaderBtn" Style="{StaticResource NavButtonStyle}" Height="30" Padding="14,0,12,0" Margin="4,0,4,0"
                                     Opacity="{Binding Opacity, ElementName=SidebarBrandText}"
@@ -5640,6 +5646,41 @@
         </Popup>
 
         <!-- Theme-Aware Add-To-Playlist Selector Popup -->
+        <Popup x:Name="ManagePlaylistsPopup" StaysOpen="False" AllowsTransparency="True" Placement="Bottom"
+               PlacementTarget="{Binding ElementName=ManagePlaylistsButton}" VerticalOffset="4">
+            <Border Width="292" Background="{DynamicResource ThemeSettingsBgBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}"
+                    CornerRadius="14" BorderThickness="1" Padding="12">
+                <StackPanel>
+                    <TextBlock Text="新建歌单" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                    <TextBox x:Name="NewPlaylistName" MaxLength="40" Margin="0,8" Padding="8,5" FontSize="12"
+                             Background="{DynamicResource ThemeSurfaceBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}"
+                             Foreground="{DynamicResource ThemeTextPrimary}" ToolTip="输入歌单名称，最多 40 个字"/>
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="建在本机" Style="{StaticResource NavButtonStyle}" Padding="10,6" Click="CreateDeviceList_Click"/>
+                        <Button x:Name="CreateCloudButton" Style="{StaticResource NavButtonStyle}" Padding="10,6" Click="CreateCloudList_Click"/>
+                    </StackPanel>
+                    <TextBlock Text="本机歌单 · 可混合本地和双平台歌曲" FontSize="11" Margin="0,10,0,4"
+                               Foreground="{DynamicResource ThemeTextSecondary}"/>
+                    <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl x:Name="DeviceLists">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Content="删除" Tag="{Binding Key}" Padding="8,6"
+                                                Style="{StaticResource NavButtonStyle}" Click="DeleteDeviceList_Click"/>
+                                        <Button Tag="{Binding Key}" Padding="6" HorizontalContentAlignment="Stretch"
+                                                Style="{StaticResource NavButtonStyle}" Click="OpenDeviceList_Click">
+                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                        </Button>
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </StackPanel>
+            </Border>
+        </Popup>
+
         <Popup x:Name="AddToPlaylistPopup" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None" Placement="Bottom" VerticalOffset="4">
             <Grid Width="264" Margin="12,4,12,16">
                 <Border Background="{DynamicResource ThemeSettingsBgBrush}" CornerRadius="14" CacheMode="BitmapCache" IsHitTestVisible="False">
@@ -5654,6 +5695,12 @@
                         <TextBlock x:Name="AddToPlaylistSongText" Text="" FontSize="10.5" Foreground="{DynamicResource ThemeTextSecondary}"
                                    TextTrimming="CharacterEllipsis" Margin="10,0,10,6"/>
                         <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="6,0,6,4"/>
+                        <DockPanel Margin="8,2,8,6">
+                            <Button x:Name="RemoveFromPlaylistButton" DockPanel.Dock="Right" Style="{StaticResource NavButtonStyle}"
+                                    Content="从本歌单移除" Click="RemoveFromPlaylist_Click" Padding="6,4" FontSize="11"/>
+                            <CheckBox x:Name="MoveToPlaylist" Content="移动到" VerticalAlignment="Center" FontSize="11"
+                                      Foreground="{DynamicResource ThemeTextPrimary}" Click="MoveToPlaylist_Click"/>
+                        </DockPanel>
                         <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto">
                             <ItemsControl x:Name="AddToPlaylistList">
                                 <ItemsControl.ItemTemplate>
@@ -5672,7 +5719,7 @@
                                                 </Border>
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="2,0,0,0">
                                                     <TextBlock Text="{Binding Name}" FontSize="12" Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis"/>
-                                                    <TextBlock Text="{Binding TrackCount, StringFormat={}{0} 首}" FontSize="10" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                                                    <TextBlock Text="{Binding Description}" FontSize="10" Foreground="{DynamicResource ThemeTextSecondary}"/>
                                                 </StackPanel>
                                             </Grid>
                                         </Button>

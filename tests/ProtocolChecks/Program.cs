@@ -73,8 +73,8 @@ internal static partial class Program
                 Check(await netease.CreatePlaylistAsync("test") == 0 && handler.Calls == 0, "requires login");
                 netease.CurrentUser.UserId = 1;
                 Check(await netease.CreatePlaylistAsync(" 测试 ") == 42, "created playlist ID");
-                Check(await netease.ChangePlaylistSongAsync(42, 7, true), "add song");
-                Check(await netease.ChangePlaylistSongAsync(42, 7, false), "remove song");
+                Check((await netease.ChangePlaylistSongAsync(42, 7, true)).Ok, "add song");
+                Check((await netease.ChangePlaylistSongAsync(42, 7, false)).Ok, "remove song");
                 Check(paths.Count == 3 && paths[0].EndsWith("/playlist/create") &&
                     paths.Skip(1).All(p => p.EndsWith("/playlist/manipulate/tracks")), "NetEase playlist endpoints");
 
@@ -95,7 +95,7 @@ internal static partial class Program
                 var field = typeof(QQMusicApiClient).GetField("_cookies", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
                 ((CookieContainer)field.GetValue(qq)!).Add(new Uri("https://u.y.qq.com"), new Cookie("qm_keyst", "mock"));
                 Check(await qq.CreatePlaylistAsync(" 测试 ") == 7, "QQ created directory ID");
-                var playlist = new PlaylistItem { IsMine = true, Source = MusicSource.QQ, ExternalKind = 7, ExternalId = "123" };
+                var playlist = new PlaylistItem { Id = -123, IsMine = true, Source = MusicSource.QQ, ExternalKind = 7, ExternalId = "123" };
                 var item = new TrackItem { Source = MusicSource.QQ, Id = -8 };
                 Check(await qq.ChangePlaylistSongAsync(playlist, item, true) && await qq.ChangePlaylistSongAsync(playlist, item, false), "QQ add/remove");
                 Check(methods.SequenceEqual(new[] { "AddPlaylist", "AddSonglist", "DelSonglist" }), "QQ playlist methods");
@@ -104,14 +104,15 @@ internal static partial class Program
             await Run("playlist move verifies the destination before removing the source", async () =>
             {
                 var song = new TrackItem { Id = 20, Source = MusicSource.Netease };
-                var from = new PlaylistItem { Id = 1, IsMine = true, Source = song.Source };
-                var to = new PlaylistItem { Id = 2, IsMine = true, Source = song.Source };
+                var from = new PlaylistItem { Id = 1, IsMine = true, Source = song.Source, IsLikedPlaylist = false };
+                var to = new PlaylistItem { Id = 2, IsMine = true, Source = song.Source, IsLikedPlaylist = false };
                 var likes = new PlaylistItem { Id = 3, IsMine = true, Source = song.Source, ExternalKind = 5 };
                 var qq = new PlaylistItem { Id = -3, IsMine = true, Source = MusicSource.QQ, ExternalKind = 2, ExternalId = "19" };
                 var calls = new List<bool>();
                 List<TrackItem> source = [song], target = [];
                 bool allow = false;
                 var editor = new PlaylistSongEditor(
+                    () => true, () => Task.FromResult(new List<PlaylistItem> { from, to, likes, qq }),
                     list => Task.FromResult(list == from ? source : target),
                     (list, item, add) =>
                     {

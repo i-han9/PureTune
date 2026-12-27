@@ -3538,9 +3538,8 @@ public partial class MainWindow : Window
         if (hasCache)
         {
             // Instant 0ms switch with smooth upward reveal!
-            ReplaceCurrentTracks(cached!, animateReveal: true, likedPlaylistId: likedId);
+            DisplayPlaylist(pl, cached!, animate: true, likedId);
             pl.TrackCount = cached!.Count;
-            ViewSubtitleText.Text = $"共 {cached!.Count} 首歌曲";
             SyncQqPlaylistCoverFromTracks(pl, cached!, cacheKey);
 
             // 有缓存时延迟 220ms 再发起后台网络校验：快速连续翻看多个歌单时跳过中间歌单的无效网络与磁盘开销
@@ -3576,8 +3575,7 @@ public partial class MainWindow : Window
 
             if (changed)
             {
-                ReplaceCurrentTracks(tracks, animateReveal: !hasCache, likedPlaylistId: likedId);
-                ViewSubtitleText.Text = $"共 {tracks.Count} 首歌曲";
+                DisplayPlaylist(pl, tracks, animate: !hasCache, likedId);
             }
             else if (!hasCache)
             {
@@ -5721,7 +5719,6 @@ public partial class MainWindow : Window
     }
 
     private AlbumItem? _currentViewingAlbum;
-    private TrackItem? _pendingAddTrack;
 
     private void UpdateCollectAlbumButtonVisual()
     {
@@ -5814,7 +5811,7 @@ public partial class MainWindow : Window
         e.Handled = true;
         if (sender is not FrameworkElement fe || fe.Tag is not TrackItem track)
             return;
-        OpenAddToPlaylistPopup(fe, track);
+        OpenAddToPlaylistPopup(fe, track, fromView: true);
     }
 
     private bool RejectUnsupportedFavorite(TrackItem track)
@@ -5824,58 +5821,6 @@ public partial class MainWindow : Window
         else if (track.Source == MusicSource.QQ && QqSongId(track) == 0) ShowToast("缺少 QQ 音乐歌曲编号，无法收藏");
         else return false;
         return true;
-    }
-
-    private void OpenAddToPlaylistPopup(FrameworkElement anchor, TrackItem track)
-    {
-        _pendingAddTrack = null;
-        if (RejectUnsupportedFavorite(track)) return;
-        if (track.Source == MusicSource.QQ)
-        {
-            ShowToast("QQ 音乐暂不支持通过接口写入歌单");
-            return;
-        }
-
-        if (!_api.CurrentUser.IsLoggedIn)
-        {
-            ShowToast("请先扫码登录网易云音乐后再收藏到歌单");
-            return;
-        }
-
-        _pendingAddTrack = track;
-        AddToPlaylistSongText.Text = $"{track.Name} - {track.Artists}";
-        var targets = _createdPlaylists.Where(p => p.Source == MusicSource.Netease && p.Id > 0).ToList();
-        AddToPlaylistList.ItemsSource = targets;
-        AddToPlaylistEmptyText.Visibility = targets.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        AddToPlaylistPopup.PlacementTarget = anchor;
-        AddToPlaylistPopup.IsOpen = true;
-    }
-
-    private async void AddToPlaylistTarget_Click(object sender, RoutedEventArgs e)
-    {
-        AddToPlaylistPopup.IsOpen = false;
-        if (sender is not FrameworkElement fe || fe.Tag is not PlaylistItem playlist || _pendingAddTrack == null)
-            return;
-
-        var track = _pendingAddTrack;
-        _pendingAddTrack = null;
-        if (track.Source != MusicSource.Netease || playlist.Source != MusicSource.Netease ||
-            track.Id <= 0 || playlist.Id <= 0 || RejectUnsupportedFavorite(track)) return;
-        var (ok, alreadyExists) = await _api.AddTrackToPlaylistAsync(playlist.Id, track.Id);
-        if (ok)
-        {
-            playlist.TrackCount++;
-            _playlistMemoryCache.Remove(GetPlaylistCacheKey(playlist));
-            ShowToast($"已收藏《{track.Name}》到「{playlist.Name}」");
-        }
-        else if (alreadyExists)
-        {
-            ShowToast($"《{track.Name}》已在「{playlist.Name}」中");
-        }
-        else
-        {
-            ShowToast("收藏到歌单失败，请稍后重试");
-        }
     }
 
     private void LocateCurrentTrackBtn_Click(object sender, RoutedEventArgs e)
