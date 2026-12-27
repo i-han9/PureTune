@@ -70,6 +70,13 @@ internal static class Program
         settings.EnableLyricBlur = true;
         var lines = Enumerable.Range(0, 50).Select(i => new LyricLine { Time = TimeSpan.FromSeconds(i) }).ToList();
         Set(window, "_lyrics", lines);
+        // The fixture bypasses the constructor and lyric loader. Initialize the optional cue table as the loader does.
+        if (window.GetType().GetField("_lyricCues", InstanceMembers) is { } cueField)
+        {
+            var cues = window.GetType().Assembly.GetType("CloudLitePlayer.Services.LyricCues", throwOnError: true)!;
+            var build = cues.GetMethod("Build", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
+            cueField.SetValue(window, build.Invoke(null, [lines]));
+        }
         Set(window, "_activeLyricIndex", -1);
         Call(window, "UpdateActiveLyric", TimeSpan.FromMilliseconds(11879));
         Check(lines[11].IsActive && !lines[12].IsActive, "stay on the previous line before the lead-in");
