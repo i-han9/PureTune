@@ -4901,6 +4901,7 @@ public partial class MainWindow : Window
 
     private void UpdateSourceVisuals()
     {
+        RefreshTrialIndicators();
         if (SourceNeteaseBtn == null || SourceQQBtn == null)
             return;
 
@@ -6237,6 +6238,7 @@ public partial class MainWindow : Window
 
     private void InvalidatePlaybackArtifacts(MusicSource source, bool sessionOnly = false)
     {
+        ClearTrialState(source);
         if (!sessionOnly && _player.CurrentTrack?.Source == source)
             _reconnectCts?.Cancel();
         bool Affected(PlaybackCacheKey key) => sessionOnly
@@ -6272,10 +6274,13 @@ public partial class MainWindow : Window
 
         if (track.Source == MusicSource.QQ)
         {
-            var (qqUrl, qqActual, qqErr) = await _qq.GetSongUrlAsync(track.ExternalId, key.Quality, track.MediaMid, ct);
+            bool restricted = false;
+            var (qqUrl, qqActual, qqErr) = await _qq.ResolveSongAccessAsync(track.ExternalId, key.Quality, track.MediaMid, ct,
+                () => restricted = true);
             if (!string.IsNullOrEmpty(qqUrl)) return new(key, qqUrl, qqActual);
 
-            return new(key, null, Error: string.IsNullOrWhiteSpace(qqErr) ? "QQ 音乐暂时无法播放该歌曲" : qqErr);
+            return new(key, null, Error: string.IsNullOrWhiteSpace(qqErr) ? "QQ 音乐暂时无法播放该歌曲" : qqErr)
+                { AccessRestricted = restricted };
         }
 
         if (track.CloudSongId > 0)
@@ -6320,7 +6325,8 @@ public partial class MainWindow : Window
             NeteaseApiClient.SongUrlFailureReason.NetworkOrPolicyError => $"《{track.Name}》音频连接失败，请检查网络或代理设置",
             _ => $"《{track.Name}》暂无可用播放地址"
         };
-        return new(key, null, Error: errorMsg);
+        return new(key, null, Error: errorMsg)
+            { AccessRestricted = resolution.FailureReason == NeteaseApiClient.SongUrlFailureReason.VipRequired };
     }
 
 
@@ -6437,6 +6443,7 @@ public partial class MainWindow : Window
 
     private async Task PlayTrackAsync(TrackItem track, double startPositionSeconds = 0, bool openRoam = false)
     {
+        BeginTrialObservation(track);
         // 一旦开始播放任意曲目，清除启动恢复待播状态与旧断流重连任务
         _reconnectCts?.Cancel();
         _pendingResumeTrack = null;
@@ -6517,6 +6524,8 @@ public partial class MainWindow : Window
                         TrimBufferedAudio(buffered.Key);
                         return buffered;
                     }, IsPlaybackCurrent, ct);
+                if (resolved.AccessRestricted && !ct.IsCancellationRequested && IsPlaybackCurrent(resolved.Key))
+                    NoteRestriction(track, resolved.Key);
                 if (string.IsNullOrEmpty(resolved.Url))
                 {
                     // 最终本地开流失败由 PlaybackError 处理；旧会话产物由准备流程重试。
@@ -6707,6 +6716,7 @@ public partial class MainWindow : Window
                 return started ? buffered : buffered with { Url = null };
             }, IsPlaybackCurrent, ct);
         if (ct.IsCancellationRequested || IsStaleFallback(track, cts) || !IsPlaybackCurrent(prepared.Key)) return false;
+        if (prepared.AccessRestricted) NoteRestriction(track, prepared.Key);
         if (string.IsNullOrEmpty(prepared.Url) || !File.Exists(prepared.Url))
         {
             if (!openFailed) ShowToast(prepared.Error ?? $"《{track.Name}》缓冲失败，请检查网络");
@@ -7475,6 +7485,7 @@ public partial class MainWindow : Window
 
     private void OnPositionUpdated(TimeSpan pos, TimeSpan dur)
     {
+        ObserveTrialDuration(pos, dur);
         if (_player.IsPlaying && !_isDraggingSlider && _player.CurrentTrack is { } activeTrack &&
             activeTrack.Source == MusicSource.Netease && activeTrack.Id > 0 && activeTrack.CloudSongId <= 0)
         {
@@ -9913,6 +9924,7 @@ public partial class MainWindow : Window
     private void ExitFromTray()
     {
         _isReallyExiting = true;
+        StopTrialChecks();
         _trayIcon?.Dispose();
         _trayIcon = null;
         _globalHotkeys?.Dispose();
@@ -11734,6 +11746,7 @@ public partial class MainWindow : Window
         if (_isSettingsOpen)
             return;
         _isSettingsOpen = true;
+        LoadTrialSettings();
 
         SettingsOverlay.Visibility = Visibility.Visible;
         SettingsCard.CacheMode = new BitmapCache { EnableClearType = true };

@@ -75,6 +75,10 @@ public sealed class QQMusicApiClient : IDisposable
     /// <summary>当前 QQ 音乐账号是否为绿钻 / 超级会员 VIP。</summary>
     public bool IsVip => _isVip;
 
+    // 本次登录实际取到会员标识列表后，才允许显示非会员提示。
+    private string? _checkedProfile;
+    internal bool HasCheckedMembership => _checkedProfile != null && _checkedProfile == AccountCacheKey;
+
     /// <summary>VIP 身份文案（如「绿钻 VIP」「超级会员」）。</summary>
     public string VipLabel => string.IsNullOrEmpty(_vipLabel) ? (_isVip ? "绿钻 VIP" : string.Empty) : _vipLabel;
 
@@ -235,6 +239,9 @@ public sealed class QQMusicApiClient : IDisposable
                 }
 
                 ParseVipFromHomepageInfo(info);
+                if ((TryPath(info, out var icons, "NewIconInfo", "iconlist") ||
+                     TryPath(info, out icons, "Icons")) && icons.ValueKind == JsonValueKind.Array)
+                    _checkedProfile = AccountCacheKey;
             }
         }
         catch
@@ -493,6 +500,7 @@ public sealed class QQMusicApiClient : IDisposable
     {
         if (!ApplyCookieString(raw))
             return false;
+        _checkedProfile = null;
 
         if (_persistStateEnabled)
         {
@@ -622,6 +630,7 @@ public sealed class QQMusicApiClient : IDisposable
         _musickeyCreateTime = 0;
         _lastRefreshFailureUtc = DateTime.MinValue;
         _lastRefreshSuccessUtc = DateTime.MinValue;
+        _checkedProfile = null;
         _isVip = false;
         _vipLabel = string.Empty;
         _profileSyncedThisSession = false;
@@ -1531,7 +1540,11 @@ public sealed class QQMusicApiClient : IDisposable
     /// 关键：QQ 音乐 CDN 文件名必须使用真实的 file.media_mid（常与 songmid 不同），
     /// 并结合曲目各音质字节数过滤；无对应会员时自动向下无感降级到最高可播音质。
     /// </summary>
-    public async Task<(string? Url, AudioQuality? ActualQuality, string? Error)> GetSongUrlAsync(string songMid, AudioQuality quality, string? mediaMidHint = null, CancellationToken ct = default)
+    public Task<(string? Url, AudioQuality? ActualQuality, string? Error)> GetSongUrlAsync(string songMid, AudioQuality quality, string? mediaMidHint = null, CancellationToken ct = default)
+        => ResolveSongAccessAsync(songMid, quality, mediaMidHint, ct, null);
+
+    internal async Task<(string? Url, AudioQuality? ActualQuality, string? Error)> ResolveSongAccessAsync(
+        string songMid, AudioQuality quality, string? mediaMidHint, CancellationToken ct, Action? onRestricted)
     {
         if (string.IsNullOrEmpty(songMid))
             return (null, null, "缺少 QQ 音乐歌曲标识");
@@ -1658,6 +1671,7 @@ public sealed class QQMusicApiClient : IDisposable
         if (!HasCookie)
             return (null, null, "QQ 音乐该曲需要登录 QQ 音乐账号（或绿钻 VIP）才能播放");
 
+        if (lastResult == 104003) onRestricted?.Invoke();
         return (null, null, lastResult switch
         {
             104003 => "QQ 音乐未下发明文直链（可能需要绿钻 VIP，或该已购版权曲仅限官方 App 加密格式播放）",
