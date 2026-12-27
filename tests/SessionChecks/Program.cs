@@ -76,7 +76,6 @@ internal static class Program
         using var late = new QQMusicApiClient(new Fake(_ => response.Task));
         late.SaveCookieString("qm_keyst=first");
         var check = late.CheckSavedProfileAsync(default);
-        late.ClearCookie();
         late.SaveCookieString("qm_keyst=second");
         response.SetResult(await Json(new { req_1 = new { code = 0, data = new { Info = new { BaseInfo = new { Name = "old" } } } } }));
         Check(!await check && late.Nickname.Length == 0 && late.HasCookie, "旧账号回复不得覆盖新账户");
@@ -91,6 +90,38 @@ internal static class Program
         auth.ClearCookie();
         pending.SetResult(await Json(new { req_1 = new { code = 0, data = new { musickey = "old" } } }));
         Check(!await refresh && !await concurrent && !auth.HasCookie && calls == 1, "退出后不恢复旧会话");
+    }
+
+    private static async Task CheckQqAccountChangesAsync()
+    {
+        var info = new Dictionary<string, object>
+        {
+            ["BaseInfo"] = new { Name = "alpha", Avatar = "https://example.invalid/a", EncryptedUin = "A" },
+            ["Icons"] = new[] { new { IconURL = "https://example.invalid/svip.png" } }
+        };
+        using var qq = new QQMusicApiClient(new Fake(_ =>
+            Json(new { req_1 = new { code = 0, data = new { Info = info } } })));
+        qq.SaveCookieString("qm_keyst=first;uin=123456");
+        Check(await qq.LoadProfileAsync() && qq.IsVip && qq.Nickname == "alpha", "会员资料加载");
+        var key = qq.AccountCacheKey;
+        Check(!qq.SaveCookieString("uin=999999") && qq.AccountCacheKey == key && qq.IsVip, "无效输入不污染旧账号");
+        info.Remove("Icons");
+        Check(await qq.LoadProfileAsync() && qq.IsVip, "缺失图标列表不撤销已知身份");
+        info["Icons"] = Array.Empty<object>();
+        Check(await qq.LoadProfileAsync() && !qq.IsVip && qq.VipLabel.Length == 0, "明确空列表撤销旧会员");
+        info.Remove("Icons");
+        info["NewIconInfo"] = new { iconlist = new[] { new { Helptxt = "绿钻" } } };
+        Check(await qq.CheckSavedProfileAsync(default) && qq.IsVip, "新图标恢复会员");
+        Check(qq.SaveCookieString("qqmusic_key=second;uin=234567") && qq.HasCookie, "直接切号");
+        Check(!qq.IsVip && qq.VipLabel.Length == 0 && qq.Nickname.Length == 0 &&
+              qq.AvatarUrl.Length == 0 && !qq.ProfileSyncedThisSession && qq.AccountCacheKey != key, "清理前账号身份");
+        info["BaseInfo"] = new { Name = "beta", Avatar = "https://example.invalid/b", EncryptedUin = "B" };
+        info["NewIconInfo"] = new { iconlist = Array.Empty<object>() };
+        Check(await qq.LoadProfileAsync() && !qq.IsVip && qq.Nickname == "beta", "新账号非会员");
+        info["NewIconInfo"] = new { iconlist = new[] { new { Helptxt = "绿钻" } } };
+        Check(await qq.LoadProfileAsync() && qq.IsVip, "同一账号重新成为会员");
+        info["NewIconInfo"] = new { iconlist = Array.Empty<object>() };
+        Check(await qq.LoadProfileAsync() && !qq.IsVip && qq.VipLabel.Length == 0, "新格式空列表撤销会员");
     }
 
     private static async Task CheckNeteaseAsync()
@@ -113,6 +144,7 @@ internal static class Program
     {
         await CheckQueueAsync();
         await CheckQqAsync();
+        await CheckQqAccountChangesAsync();
         await CheckNeteaseAsync();
         Console.WriteLine($"SessionChecks passed: {_count}");
     }

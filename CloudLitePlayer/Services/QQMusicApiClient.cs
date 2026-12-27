@@ -128,10 +128,13 @@ public sealed class QQMusicApiClient : IDisposable
     {
         try
         {
-            if (!File.Exists(ProfilePath))
+            if (!HasCookie || !File.Exists(ProfilePath))
                 return;
             using var doc = JsonDocument.Parse(File.ReadAllText(ProfilePath));
             var root = doc.RootElement;
+            string savedId = GetString(root, "uin");
+            if (_uin is not ("" or "0") && savedId is not ("" or "0") &&
+                NormalizeUin(_uin) != NormalizeUin(savedId)) return;
             _nickname = GetString(root, "nick");
             _avatarUrl = NormalizeImageUrl(GetString(root, "avatar"));
             _encryptedUin = GetString(root, "encUin");
@@ -214,6 +217,7 @@ public sealed class QQMusicApiClient : IDisposable
 
         bool sawUnauth = false;
         bool receivedProfile = false;
+        bool hasVipIcons = false;
 
         // 1) 首选 UnifiedHomepageSrv.GetHomepageHeader：微信/QQ 登录都能返回真实昵称、头像、EncryptedUin 与 VIP 图标
         try
@@ -245,6 +249,16 @@ public sealed class QQMusicApiClient : IDisposable
                         _encryptedUin = encUin;
                 }
 
+                hasVipIcons = (TryPath(info, out var modernIcons, "NewIconInfo", "iconlist") &&
+                               modernIcons.ValueKind == JsonValueKind.Array) ||
+                              (TryPath(info, out var legacyIcons, "Icons") &&
+                               legacyIcons.ValueKind == JsonValueKind.Array);
+                // 空列表可撤销旧会员状态。缺少列表时保留同一账号的资料。
+                if (hasVipIcons)
+                {
+                    _isVip = false;
+                    _vipLabel = string.Empty;
+                }
                 ParseVipFromHomepageInfo(info);
             }
         }
@@ -293,8 +307,13 @@ public sealed class QQMusicApiClient : IDisposable
                 int cardCode = GetInt(doc.RootElement, "req_1", "code");
                 if (IsUnauthenticatedCode(cardCode))
                     sawUnauth = true;
-                if (cardCode == 0) receivedProfile = true;
-                FindProfileFields(doc.RootElement);
+                if (cardCode == 0)
+                {
+                    receivedProfile = true;
+                    var verified = (_isVip, _vipLabel);
+                    FindProfileFields(doc.RootElement);
+                    if (hasVipIcons) (_isVip, _vipLabel) = verified;
+                }
             }
             catch
             {
@@ -504,7 +523,7 @@ public sealed class QQMusicApiClient : IDisposable
                 return;
             var raw = File.ReadAllText(CookiePath).Trim();
             if (raw.Length > 0)
-                ApplyCookieString(raw);
+                ApplyCookieString(raw, fromDisk: true);
         }
         catch { }
     }
@@ -611,18 +630,20 @@ public sealed class QQMusicApiClient : IDisposable
     }
 
     /// <summary>退出 QQ 音乐登录：清掉内存与磁盘上的 Cookie。</summary>
-    public void ClearCookie()
+    public void ClearCookie() => ResetLogin(deleteCookieFile: true);
+
+    private void ResetLogin(bool deleteCookieFile)
     {
         Interlocked.Increment(ref _loginGeneration);
         try
         {
-            var cookies = _cookies.GetCookies(new Uri("https://u.y.qq.com"));
+            var cookies = _cookies.GetAllCookies();
             foreach (Cookie c in cookies)
                 c.Expired = true;
         }
         catch { }
 
-        if (_persistStateEnabled)
+        if (deleteCookieFile && _persistStateEnabled)
         {
             try
             {
@@ -659,9 +680,10 @@ public sealed class QQMusicApiClient : IDisposable
         }
     }
 
-    private bool ApplyCookieString(string raw)
+    private bool ApplyCookieString(string raw, bool fromDisk = false)
     {
-        bool hasKey = false;
+        // 先在隔离容器校验整串，避免无效粘贴污染原账号，或两个账号的票据混用。
+        var candidate = new CookieContainer();
         foreach (var part in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var idx = part.IndexOf('=');
@@ -674,16 +696,23 @@ public sealed class QQMusicApiClient : IDisposable
 
             try
             {
-                _cookies.Add(new Cookie(name, value, "/", ".qq.com"));
+                candidate.Add(new Cookie(name, value, "/", ".qq.com"));
             }
             catch
             {
                 // 非法 cookie 字符（换行、逗号等）直接跳过，别让整串失效
                 continue;
             }
+        }
 
-            if (name is "qqmusic_key" or "qm_keyst" or "qqmusic_playback_key")
-                hasKey = true;
+        var cookies = candidate.GetAllCookies();
+        if (!cookies.Cast<Cookie>().Any(c => c.Name is "qm_keyst" or "qqmusic_key")) return false;
+        if (!fromDisk) ResetLogin(deleteCookieFile: false);
+        foreach (Cookie cookie in cookies)
+        {
+            _cookies.Add(cookie);
+            string name = cookie.Name;
+            string value = cookie.Value;
             if (name == "wxuin")
             {
                 _uin = value;
@@ -719,8 +748,15 @@ public sealed class QQMusicApiClient : IDisposable
         if (string.IsNullOrEmpty(_refreshKey) && !string.IsNullOrEmpty(_refreshToken))
             _refreshKey = _refreshToken;
 
-        if (hasKey) Interlocked.Increment(ref _loginGeneration);
-        return hasKey;
+        return true;
+    }
+
+    private void StartScannedLogin()
+    {
+        Interlocked.Increment(ref _loginGeneration);
+        _nickname = _avatarUrl = _encryptedUin = _vipLabel = string.Empty;
+        _isVip = _profileSyncedThisSession = false;
+        _lastRefreshFailureUtc = _lastRefreshSuccessUtc = DateTime.MinValue;
     }
 
     private bool NeedsScheduledRefresh()
@@ -1047,7 +1083,7 @@ public sealed class QQMusicApiClient : IDisposable
             }
 
             SyncCredentialsFromCookies();
-            Interlocked.Increment(ref _loginGeneration);
+            StartScannedLogin();
             ApplyAuthCredentials(musicKey, refreshKey, refreshToken, openId, unionId, createTime, loginType: 2);
         }
 
@@ -1178,7 +1214,7 @@ public sealed class QQMusicApiClient : IDisposable
             }
             if (expiredAt > 0)
                 SetCookieValue("psrf_access_token_expiresAt", expiredAt.ToString());
-            Interlocked.Increment(ref _loginGeneration);
+            StartScannedLogin();
             ApplyAuthCredentials(musicKey, refreshKey, refreshToken, openId, unionId, createTime, loginType: 1);
             if (!string.IsNullOrEmpty(nick)) _nickname = nick;
             if (!string.IsNullOrEmpty(head)) _avatarUrl = NormalizeImageUrl(head);
