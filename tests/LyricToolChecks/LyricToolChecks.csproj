@@ -11,5 +11,7 @@
     <Compile Include="../../CloudLitePlayer/Services/LyricTools.cs" Link="Services/LyricTools.cs" />
     <Compile Include="../../CloudLitePlayer/Services/CloudLyrics.cs" Link="Services/CloudLyrics.cs" />
     <Compile Include="../../CloudLitePlayer/Services/AppSettingsService.cs" Link="Services/AppSettingsService.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/StreamTempStore.cs" Link="Services/StreamTempStore.cs"
+             Condition="Exists('../../CloudLitePlayer/Services/StreamTempStore.cs')" />
   </ItemGroup>
 </Project>
