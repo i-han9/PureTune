@@ -104,7 +104,6 @@ public partial class MainWindow : Window
     private List<TrackItem> _allTracksInView = [];
     private List<TrackItem> _dailyPreviewTracks = [];
     private List<TrackItem> _currentArtistAllHotSongs = [];
-    private AlbumItem? _currentArtistLatestAlbum;
     private long _currentArtistId;
     private bool _currentArtistFollowed;
     private string _currentArtistMid = string.Empty;
@@ -3791,7 +3790,7 @@ public partial class MainWindow : Window
         ArtistTopSongsGrid.Opacity = 0;
         ArtistAlbumsGrid.Opacity = 0;
         _artistTopSongs9.Clear();
-        _artistAlbums.Clear();
+        int artistLoad = ResetArtistAlbums();
         AnimateContentSwitch();
 
         int loadingGen = BeginLoading();
@@ -3802,7 +3801,7 @@ public partial class MainWindow : Window
             var albumsTask = _qq.GetArtistAlbumsAsync(singerMid, 100);
             var info = await infoTask;
 
-            if (_activeViewKey != cacheKey)
+            if (_activeViewKey != cacheKey || artistLoad != _artistLoad)
                 return;
 
             if (info == null)
@@ -3839,7 +3838,7 @@ public partial class MainWindow : Window
                     if (t.IsCompletedSuccessfully && t.Result != null)
                         Dispatcher.BeginInvoke(() =>
                         {
-                            if (_activeViewKey == cacheKey)
+                            if (_activeViewKey == cacheKey && artistLoad == _artistLoad)
                             {
                                 ArtistHeroAvatarBrush.ImageSource = t.Result;
                                 ArtistHeroAvatarEllipse.BeginAnimation(OpacityProperty,
@@ -3850,13 +3849,12 @@ public partial class MainWindow : Window
             }
 
             var albums = await albumsTask;
-            if (_activeViewKey != cacheKey)
+            if (_activeViewKey != cacheKey || artistLoad != _artistLoad)
                 return;
 
-            _artistAlbums.Clear();
             if (albums.Count > 0)
             {
-                _currentArtistLatestAlbum = albums[0];
+                ArtistLatestCard.Tag = albums[0];
                 ArtistLatestPanel.Visibility = Visibility.Visible;
                 ArtistLatestDate.Text = albums[0].DateText;
                 ArtistLatestName.Text = albums[0].Name;
@@ -3867,7 +3865,7 @@ public partial class MainWindow : Window
                     if (t.IsCompletedSuccessfully && t.Result != null)
                         Dispatcher.BeginInvoke(() =>
                         {
-                            if (_activeViewKey == cacheKey)
+                            if (_activeViewKey == cacheKey && artistLoad == _artistLoad)
                             {
                                 ArtistLatestCover.Source = t.Result;
                                 ArtistLatestCover.BeginAnimation(OpacityProperty,
@@ -3878,11 +3876,6 @@ public partial class MainWindow : Window
 
                 PopulateArtistAlbumsPaged(albums);
                 AnimateArtistSectionIn(ArtistAlbumsGrid, delayMs: 80);
-            }
-            else
-            {
-                _artistAlbums.Clear();
-                ArtistShowMoreAlbumsBtn.Visibility = Visibility.Collapsed;
             }
 
             // 粉丝数塞到副标题里，和网易云页面观感一致
@@ -3927,7 +3920,7 @@ public partial class MainWindow : Window
         ArtistTopSongsGrid.Opacity = 0;
         ArtistAlbumsGrid.Opacity = 0;
         _artistTopSongs9.Clear();
-        _artistAlbums.Clear();
+        int artistLoad = ResetArtistAlbums();
         AnimateContentSwitch();
 
         int loadingGen = BeginLoading();
@@ -3939,7 +3932,7 @@ public partial class MainWindow : Window
             Task<List<AlbumItem>>? albumsTask = artistId > 0 ? _api.GetArtistAlbumsAsync(artistId, 100) : null;
 
             var (resolvedId, name, avatarUrl, brief, isFollowed, hotSongs) = await detailTask;
-            if (_activeViewKey != cacheKey)
+            if (_activeViewKey != cacheKey || artistLoad != _artistLoad)
                 return;
 
             albumsTask ??= _api.GetArtistAlbumsAsync(resolvedId, 100);
@@ -3972,7 +3965,7 @@ public partial class MainWindow : Window
                     if (t.IsCompletedSuccessfully && t.Result != null)
                         Dispatcher.BeginInvoke(() =>
                         {
-                            if (_activeViewKey == cacheKey)
+                            if (_activeViewKey == cacheKey && artistLoad == _artistLoad)
                             {
                                 ArtistHeroAvatarBrush.ImageSource = t.Result;
                                 ArtistHeroAvatarEllipse.BeginAnimation(OpacityProperty,
@@ -3983,13 +3976,12 @@ public partial class MainWindow : Window
             }
 
             var albums = await albumsTask;
-            if (_activeViewKey != cacheKey)
+            if (_activeViewKey != cacheKey || artistLoad != _artistLoad)
                 return;
 
-            _artistAlbums.Clear();
             if (albums.Count > 0)
             {
-                _currentArtistLatestAlbum = albums[0];
+                ArtistLatestCard.Tag = albums[0];
                 ArtistLatestPanel.Visibility = Visibility.Visible;
                 ArtistLatestDate.Text = albums[0].DateText;
                 ArtistLatestName.Text = albums[0].Name;
@@ -4000,7 +3992,7 @@ public partial class MainWindow : Window
                     if (t.IsCompletedSuccessfully && t.Result != null)
                         Dispatcher.BeginInvoke(() =>
                         {
-                            if (_activeViewKey == cacheKey)
+                            if (_activeViewKey == cacheKey && artistLoad == _artistLoad)
                             {
                                 ArtistLatestCover.Source = t.Result;
                                 ArtistLatestCover.BeginAnimation(OpacityProperty,
@@ -4011,11 +4003,6 @@ public partial class MainWindow : Window
 
                 PopulateArtistAlbumsPaged(albums);
                 AnimateArtistSectionIn(ArtistAlbumsGrid, delayMs: 80);
-            }
-            else
-            {
-                _artistAlbums.Clear();
-                ArtistShowMoreAlbumsBtn.Visibility = Visibility.Collapsed;
             }
         }
         catch (Exception ex)
@@ -4193,6 +4180,17 @@ public partial class MainWindow : Window
     }
 
     private List<AlbumItem> _currentArtistAllAlbums = [];
+    private int _artistLoad;
+
+    private int ResetArtistAlbums()
+    {
+        CancelAlbumPress();
+        ArtistLatestCard.Tag = null;
+        _currentArtistAllAlbums = [];
+        ArtistShowMoreAlbumsBtn.Visibility = Visibility.Collapsed;
+        _artistAlbums.Clear();
+        return ++_artistLoad;
+    }
 
     private void PopulateArtistAlbumsPaged(List<AlbumItem> albums)
     {
@@ -4213,11 +4211,22 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ArtistShowMoreAlbums_Click(object sender, RoutedEventArgs e)
+    private async void ArtistShowMoreAlbums_Click(object sender, RoutedEventArgs e)
     {
+        if (ArtistShowMoreAlbumsBtn.Visibility != Visibility.Visible) return;
         ArtistShowMoreAlbumsBtn.Visibility = Visibility.Collapsed;
-        foreach (var al in _currentArtistAllAlbums.Skip(_artistAlbums.Count))
-            _artistAlbums.Add(al);
+        var albums = _currentArtistAllAlbums;
+
+        // This ScrollViewer realizes every card. Give input and rendering a turn between batches.
+        while (ReferenceEquals(albums, _currentArtistAllAlbums) &&
+               ArtistProfileView.Visibility == Visibility.Visible && !_isReallyExiting)
+        {
+            int end = Math.Min(albums.Count, _artistAlbums.Count + 8);
+            for (int i = _artistAlbums.Count; i < end; i++) _artistAlbums.Add(albums[i]);
+            if (end == albums.Count) break;
+            await Task.Delay(16);
+            await Dispatcher.Yield(DispatcherPriority.Background);
+        }
     }
 
     private void AnimateArtistSectionIn(UIElement el, int delayMs = 0)
@@ -4257,16 +4266,43 @@ public partial class MainWindow : Window
         return Task.CompletedTask;
     }
 
-    private async void ArtistLatestAlbum_Click(object sender, MouseButtonEventArgs e)
+    private (FrameworkElement Card, AlbumItem Album, Point Start)? _albumPress;
+
+    private void AlbumCard_Press(object sender, MouseButtonEventArgs e)
     {
-        if (_currentArtistLatestAlbum != null)
-            await OpenAlbumAsync(_currentArtistLatestAlbum);
+        CancelAlbumPress();
+        if (sender is not FrameworkElement { Tag: AlbumItem album } card) return;
+        _albumPress = (card, album, e.GetPosition(this));
+        card.PreviewMouseMove += CheckAlbumDrag;
+        card.MouseLeave += CancelAlbumPress;
+        card.Unloaded += CancelAlbumPress;
+    }
+
+    private void CancelAlbumPress(object? sender = null, RoutedEventArgs? e = null)
+    {
+        if (_albumPress is not { } press) return;
+        _albumPress = null;
+        press.Card.PreviewMouseMove -= CheckAlbumDrag;
+        press.Card.MouseLeave -= CancelAlbumPress;
+        press.Card.Unloaded -= CancelAlbumPress;
+    }
+
+    private void CheckAlbumDrag(object sender, MouseEventArgs e)
+    {
+        if (_albumPress is not { } press) return;
+        var delta = e.GetPosition(this) - press.Start;
+        if (Math.Abs(delta.X) >= SystemParameters.MinimumHorizontalDragDistance ||
+            Math.Abs(delta.Y) >= SystemParameters.MinimumVerticalDragDistance)
+            CancelAlbumPress();
     }
 
     private async void AlbumCard_Click(object sender, MouseButtonEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.Tag is AlbumItem album)
-            await OpenAlbumAsync(album);
+        CheckAlbumDrag(sender, e);
+        if (_albumPress is not { } press) return;
+        CancelAlbumPress();
+        if (press.Card == sender && ReferenceEquals(press.Card.Tag, press.Album))
+            await OpenAlbumAsync(press.Album);
     }
 
     private async Task OpenAlbumAsync(AlbumItem album)
