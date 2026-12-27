@@ -11638,7 +11638,7 @@ public partial class MainWindow : Window
         if (_isCoverFocusMode && ImmersiveContentGrid.ActualWidth > 0)
         {
             ImmersiveLeftColumnTranslate.BeginAnimation(TranslateTransform.XProperty, null);
-            ImmersiveLeftColumnTranslate.X = ImmersiveContentGrid.ActualWidth * 0.27;
+            ImmersiveLeftColumnTranslate.X = Math.Round(ImmersiveContentGrid.ActualWidth * 0.27);
         }
     }
 

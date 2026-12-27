@@ -3649,9 +3649,10 @@
                     <ColumnDefinition Width="5.4*"/>
                 </Grid.ColumnDefinitions>
 
-                <!-- Left: Large Artwork + Refined Gallery Controls -->
+                <!-- Left: Large Artwork + Refined Gallery Controls (Ideal + Grayscale + Animated = DirectWrite 2D symmetric AA, uniform strokes with zero ClearType color fringing) -->
                 <StackPanel x:Name="ImmersiveLeftColumn" Grid.Column="0" VerticalAlignment="Center" HorizontalAlignment="Center" Width="396"
-                            TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale">
+                            TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale"
+                            TextOptions.TextHintingMode="Animated">
                     <StackPanel.RenderTransform>
                         <TranslateTransform x:Name="ImmersiveLeftColumnTranslate" X="0" Y="0"/>
                     </StackPanel.RenderTransform>
@@ -3746,12 +3747,12 @@
                         <StackPanel.RenderTransform>
                             <TranslateTransform x:Name="ImmersiveControlsTranslate" Y="0"/>
                         </StackPanel.RenderTransform>
-                        <!-- Song Title + Artist(s) + Album (Refined compact gallery typography) -->
+                        <!-- Song Title + Artist(s) + Album (Smooth 2D AA typography with real multi-weight glyphs) -->
                         <StackPanel x:Name="ImmersiveTrackInfoPanel">
                             <StackPanel.RenderTransform>
                                 <TranslateTransform x:Name="ImmersiveTrackInfoTranslate" Y="0"/>
                             </StackPanel.RenderTransform>
-                            <TextBlock x:Name="BigTitleText" Text="未播放音乐" FontSize="15.5" FontWeight="SemiBold"
+                            <TextBlock x:Name="BigTitleText" Text="未播放音乐" FontSize="16" FontWeight="SemiBold"
                                        Foreground="#F5FFFFFF" TextAlignment="Center" TextTrimming="CharacterEllipsis"/>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,3,0,0">
                             <ItemsControl x:Name="BigArtistsControl">
@@ -3778,7 +3779,7 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
-                                            <TextBlock Text=" / " FontSize="12.5" Foreground="#6EFFFFFF" IsHitTestVisible="False"
+                                            <TextBlock Text=" / " FontSize="13" Foreground="#6EFFFFFF" IsHitTestVisible="False"
                                                        Visibility="{Binding HasTrailingSeparator, Converter={StaticResource BoolToVis}}"/>
                                         </StackPanel>
                                     </DataTemplate>
@@ -3811,12 +3812,12 @@
                             </StackPanel.RenderTransform>
                         <!-- Subtle Centered Quality & Audio FX Micro-Badges (Fades & slides cleanly together with controls) -->
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,7,0,0">
-                            <Button x:Name="BigQualityBadge" Content="极高音质" FontSize="9.5" FontWeight="SemiBold"
-                                    Padding="7,1.5" Background="#16FFFFFF" Foreground="#BCFFFFFF"
+                            <Button x:Name="BigQualityBadge" Content="极高音质" FontSize="10.5" FontWeight="SemiBold"
+                                    Padding="8,2" Background="#16FFFFFF" Foreground="#BCFFFFFF"
                                     Style="{StaticResource IconButtonStyle}" ToolTip="点击切换播放音质"
                                     Click="QualityBtn_Click"/>
-                            <Button x:Name="BigAudioFxBtn" Content="音效" FontSize="9.5" FontWeight="SemiBold"
-                                    Margin="5,0,0,0" Padding="7,1.5" Background="#16FFFFFF" Foreground="#BCFFFFFF"
+                            <Button x:Name="BigAudioFxBtn" Content="音效" FontSize="10.5" FontWeight="SemiBold"
+                                    Margin="5,0,0,0" Padding="8,2" Background="#16FFFFFF" Foreground="#BCFFFFFF"
                                     Style="{StaticResource IconButtonStyle}" ToolTip="打开音效中心（3D 丽音 · 10 段 EQ · 智能响度）"
                                     Click="OpenEqModal_Click"/>
                         </StackPanel>
@@ -3828,7 +3829,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="34"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="BigCurrentTimeText" Grid.Column="0" Text="0:00" FontSize="10.5"
+                            <TextBlock x:Name="BigCurrentTimeText" Grid.Column="0" Text="0:00" FontSize="11"
                                        Typography.NumeralAlignment="Tabular" Foreground="#8EFFFFFF"
                                        TextAlignment="Left" VerticalAlignment="Center"/>
                             <Grid x:Name="BigProgressTrack" Grid.Column="1" Height="22" Margin="6,0" Background="Transparent"
@@ -3854,7 +3855,7 @@
                                     </Border>
                                 </Grid>
                             </Grid>
-                            <TextBlock x:Name="BigTotalTimeText" Grid.Column="2" Text="0:00" FontSize="10.5"
+                            <TextBlock x:Name="BigTotalTimeText" Grid.Column="2" Text="0:00" FontSize="11"
                                        Typography.NumeralAlignment="Tabular" Foreground="#8EFFFFFF"
                                        TextAlignment="Right" VerticalAlignment="Center"/>
 
