@@ -12289,6 +12289,7 @@ public partial class MainWindow : Window
         string active = AppSettingsService.ActiveAudioTempCacheDir;
         TempCacheDirText.Text = isCustom ? active : $"默认：{active}";
         TempCacheDirText.ToolTip = active;
+        _ = RefreshStreamUsageAsync(active);
     }
 
     private void ChangeTempCacheDir_Click(object sender, RoutedEventArgs e)
@@ -12304,12 +12305,12 @@ public partial class MainWindow : Window
             };
             if (dlg.ShowDialog(this) == true && !string.IsNullOrWhiteSpace(dlg.FolderName))
             {
-                string prevDir = _settings.CustomTempCacheDir;
+                string prevDir = AppSettingsService.ActiveAudioTempCacheDir;
                 _settings.CustomTempCacheDir = dlg.FolderName;
                 AppSettingsService.SetActiveAudioTempCacheDir(_settings.CustomTempCacheDir);
                 AppSettingsService.SaveAsync(_settings);
                 UpdateTempCacheDirUi();
-                _ = Task.Run(() => AppSettingsService.CleanupAllStreamTempFiles(prevDir));
+                CleanPreviousStreamRoot(prevDir);
                 ShowToast($"临时缓冲目录已更新：{dlg.FolderName}");
             }
         }
@@ -12321,22 +12322,23 @@ public partial class MainWindow : Window
 
     private void ResetTempCacheDir_Click(object sender, RoutedEventArgs e)
     {
-        string prevDir = _settings.CustomTempCacheDir;
+        string prevDir = AppSettingsService.ActiveAudioTempCacheDir;
         _settings.CustomTempCacheDir = string.Empty;
         AppSettingsService.SetActiveAudioTempCacheDir(null);
         AppSettingsService.SaveAsync(_settings);
         UpdateTempCacheDirUi();
-        _ = Task.Run(() => AppSettingsService.CleanupAllStreamTempFiles(prevDir));
+        CleanPreviousStreamRoot(prevDir);
         ShowToast("已恢复默认临时缓冲目录");
     }
 
     private void ClearCoverCache_Click(object sender, RoutedEventArgs e)
     {
         string customDir = _settings.CustomTempCacheDir;
+        var keep = ActiveStreamPaths();
         _ = Task.Run(() =>
         {
             int covers = _imageCache.ClearDiskCache();
-            int tempStreams = AppSettingsService.CleanupAllStreamTempFiles(customDir);
+            int tempStreams = AppSettingsService.CleanupAllStreamTempFiles(customDir, keep);
             return (covers, tempStreams);
         }).ContinueWith(t =>
         {
@@ -12344,6 +12346,7 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(() =>
             {
                 RefreshLiveDiskCacheLabel();
+                UpdateTempCacheDirUi();
                 RefreshLiveMemoryLabel();
                 if (covers > 0 || tempStreams > 0)
                     ShowToast($"已清理 {covers} 张封面缓存、{tempStreams} 个临时音频缓冲");
@@ -12970,7 +12973,7 @@ public partial class MainWindow : Window
         _peakMeter.Dispose();
         _taskbarPreview.Dispose();
         _player.Dispose();
-        // 退出时彻底清理全部 stream_* 临时音频缓冲文件（在 _player.Dispose 释放句柄后执行，确保 0 残留）
+        // 释放播放器句柄后，只清理专属子目录中由本程序创建的音频缓冲。
         AppSettingsService.CleanupAllStreamTempFiles(_settings.CustomTempCacheDir);
         _api.SessionChanged -= OnNeteaseSessionChanged;
         _api.Dispose();
