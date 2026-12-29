@@ -33,6 +33,18 @@ internal sealed class SessionCheckQueue(Func<CancellationToken, Task> check, Tim
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
+    // Calls return true only for transient failures. Each platform exhausts its own finite budget.
+    internal static async Task RetryTransientAsync(Func<Task<bool>> check, CancellationToken ct,
+        params TimeSpan[] delays)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!await check() || attempt >= delays.Length) return;
+            await Task.Delay(delays[attempt], ct);
+        }
+    }
+
     public void Dispose()
     {
         _lifetime.Cancel();

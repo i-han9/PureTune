@@ -68,7 +68,12 @@ public partial class MainWindow
         try
         {
             if (_isReallyExiting || !_qq.HasCookie && !_api.HasSavedLoginTicket) return;
-            await Task.WhenAll(CheckQqSessionAsync(ct), CheckNeteaseSessionAsync(ct));
+            long qqLogin = _qq.LoginGeneration;
+            long neteaseLogin = _api.SessionRevision;
+            TimeSpan[] delays = [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(20)];
+            await Task.WhenAll(
+                SessionCheckQueue.RetryTransientAsync(() => CheckQqSessionAsync(qqLogin, ct), ct, delays),
+                SessionCheckQueue.RetryTransientAsync(() => CheckNeteaseSessionAsync(neteaseLogin, ct), ct, delays));
             if (_isReallyExiting || ct.IsCancellationRequested) return;
             UpdateSourceVisuals();
             if (SettingsOverlay.Visibility == Visibility.Visible) RefreshSettingsDynamicInfo();
@@ -77,27 +82,40 @@ public partial class MainWindow
         catch (Exception ex) { DiagnosticLogger.Warn("Login", $"Session check: {ex.GetType().Name}"); }
     }
 
-    private async Task CheckQqSessionAsync(CancellationToken ct)
+    private async Task<bool> CheckQqSessionAsync(long generation, CancellationToken ct)
     {
-        if (!_qq.HasCookie) return;
-        long generation = _qq.LoginGeneration;
+        if (_isReallyExiting || !_qq.IsCurrentLogin(generation)) return false;
         bool missing = string.IsNullOrEmpty(_qq.Nickname);
-        if (!await _qq.CheckSavedProfileAsync(ct) || _isReallyExiting || ct.IsCancellationRequested ||
-            generation != _qq.LoginGeneration || !_qq.HasCookie || _activeSource != MusicSource.QQ) return;
+        var result = await _qq.CheckSavedProfileStatusAsync(ct);
+        if (_isReallyExiting || ct.IsCancellationRequested || !_qq.IsCurrentLogin(generation)) return false;
+        if (result == QQMusicApiClient.ProfileCheck.TransientFailure) return true;
+        if (result != QQMusicApiClient.ProfileCheck.Updated) return false;
+        UpdateSourceVisuals();
+        if (_activeSource != MusicSource.QQ) return false;
         RenderQqHeader(true);
+        _ = LoadUserAvatarAsync(_qq.AvatarUrl);
         if (missing) await LoadQQLibraryAsync(quiet: true);
+        return false;
     }
 
-    private async Task CheckNeteaseSessionAsync(CancellationToken ct)
+    private async Task<bool> CheckNeteaseSessionAsync(long revision, CancellationToken ct)
     {
-        if (!_api.HasSavedLoginTicket || _profileRetryScheduled) return;
+        if (_isReallyExiting || !_api.HasSavedLoginTicket || revision != _api.SessionRevision) return false;
+        if (_profileRetryScheduled) return true;
         long previous = _api.CurrentUser.UserId;
         bool restoring = _api.LastProfileRefreshTransientError;
         var profile = await _api.RefreshUserProfileAsync(ct);
-        if (_isReallyExiting || ct.IsCancellationRequested || _api.LastProfileRefreshTransientError ||
-            !_api.HasSavedLoginTicket || !ReferenceEquals(_api.CurrentUser, profile) ||
-            _activeSource != MusicSource.Netease) return;
+        if (_isReallyExiting || ct.IsCancellationRequested || !_api.HasSavedLoginTicket ||
+            !ReferenceEquals(_api.CurrentUser, profile)) return false;
+        if (_api.LastProfileRefreshTransientError) return true;
+        UpdateSourceVisuals();
+        if (_activeSource != MusicSource.Netease) return false;
         if (previous != profile.UserId || restoring) await ApplyUserProfileAsync(profile);
-        else if (profile.IsLoggedIn) RenderUserHeader(profile);
+        else if (profile.IsLoggedIn)
+        {
+            RenderUserHeader(profile);
+            _ = LoadUserAvatarAsync(profile.AvatarUrl);
+        }
+        return false;
     }
 }

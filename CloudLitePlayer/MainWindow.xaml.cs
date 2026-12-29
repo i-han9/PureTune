@@ -1476,13 +1476,22 @@ public partial class MainWindow : Window
         UpdateSourceVisuals();
     }
 
-    private async Task LoadUserAvatarAsync(string avatarUrl)
+    private readonly AccountAvatarLoader _accountAvatar = new();
+
+    private Task LoadUserAvatarAsync(string avatarUrl)
     {
-        var avatar = await _imageCache.GetImageAsync(avatarUrl, ScaleImageDecodeSize(96));
-        if (avatar != null)
-        {
-            UserAvatarBrush.ImageSource = avatar;
-        }
+        var source = _activeSource;
+        long account = source == MusicSource.QQ ? _qq.LoginGeneration : _api.CurrentUser.UserId;
+        return _accountAvatar.LoadAsync(source, account, avatarUrl,
+            url => _imageCache.GetImageAsync(url, ScaleImageDecodeSize(96)),
+            () => !_isReallyExiting && source == _activeSource &&
+                (source == MusicSource.QQ ? _qq.IsCurrentLogin(account) && avatarUrl == _qq.AvatarUrl
+                                          : account == _api.CurrentUser.UserId),
+            image =>
+            {
+                UserAvatarBrush.ImageSource = image;
+                AvatarPlaceholder.Visibility = image == null ? Visibility.Visible : Visibility.Collapsed;
+            });
     }
 
     #region User Account & Navigation
@@ -1548,6 +1557,7 @@ public partial class MainWindow : Window
             UserSubText.Text = "点击扫码登录网易云音乐";
             LogoutBtn.Visibility = Visibility.Collapsed;
             AvatarPlaceholder.Visibility = Visibility.Visible;
+            _accountAvatar.Reset();
             UserAvatarBrush.ImageSource = null;
             _userPlaylists.Clear();
             _collectedAlbums.Clear();
@@ -4940,12 +4950,12 @@ public partial class MainWindow : Window
 
         if (logged && !string.IsNullOrEmpty(_qq.AvatarUrl))
         {
-            AvatarPlaceholder.Visibility = Visibility.Collapsed;
-            await LoadUserAvatarAsync(_qq.AvatarUrl);
+            _ = LoadUserAvatarAsync(_qq.AvatarUrl);
         }
         else
         {
             AvatarPlaceholder.Visibility = Visibility.Visible;
+            _accountAvatar.Reset();
             UserAvatarBrush.ImageSource = null;
         }
 
@@ -4974,10 +4984,14 @@ public partial class MainWindow : Window
         UpdateSourceVisuals();
     }
 
+    private bool CanApplyQqLibrary(long generation) =>
+        !_isReallyExiting && _activeSource == MusicSource.QQ && _qq.IsCurrentLogin(generation);
+
     /// <summary>把当前账号的 QQ 歌单（含"我喜欢"）灌进左侧歌单栏。</summary>
     private async Task LoadQQLibraryAsync(bool quiet = false, int sidebarLoadingGen = 0)
     {
-        if (!_qq.HasCookie)
+        long generation = _qq.LoginGeneration;
+        if (!CanApplyQqLibrary(generation))
         {
             if (sidebarLoadingGen != 0)
                 EndSidebarLibraryLoading(sidebarLoadingGen, animateReveal: false);
@@ -4996,7 +5010,7 @@ public partial class MainWindow : Window
             var plsTask = _qq.GetUserPlaylistsAsync();
             var albumsTask = _qq.GetCollectedAlbumsAsync(50);
             var playlists = await plsTask;
-            if (_activeSource != MusicSource.QQ)
+            if (!CanApplyQqLibrary(generation))
                 return;
 
             _userPlaylists.Clear();
@@ -5012,12 +5026,12 @@ public partial class MainWindow : Window
             }
 
             // 立刻用本地缓存或轻量首曲接口把 QQ 自建/我喜欢歌单封面同步为第一首歌曲的封面
-            _ = HydrateQQPlaylistFirstSongCoversAsync(playlists);
+            _ = HydrateQQPlaylistFirstSongCoversAsync(playlists, generation);
 
             try
             {
                 var albums = await albumsTask;
-                if (_activeSource == MusicSource.QQ)
+                if (CanApplyQqLibrary(generation))
                 {
                     _collectedAlbums.Clear();
                     foreach (var a in albums) _collectedAlbums.Add(a);
@@ -5027,7 +5041,8 @@ public partial class MainWindow : Window
             catch { }
 
             // 昵称/头像可能在拉歌单时才补上，顺手把账号卡刷新一下（不覆盖 VIP 标签）
-            if (_activeSource == MusicSource.QQ && !string.IsNullOrEmpty(_qq.Nickname))
+            if (!CanApplyQqLibrary(generation)) return;
+            if (!string.IsNullOrEmpty(_qq.Nickname))
             {
                 UserNameText.Text = _qq.Nickname;
                 UserSubText.Text = _qq.IsVip
@@ -5035,18 +5050,14 @@ public partial class MainWindow : Window
                     : "已登录 QQ 音乐 · 点头像可退出";
                 UpdateDiscoverGreeting(_qq.Nickname);
                 UpdateSourceVisuals();
-                if (!string.IsNullOrEmpty(_qq.AvatarUrl) && UserAvatarBrush.ImageSource == null)
-                {
-                    AvatarPlaceholder.Visibility = Visibility.Collapsed;
-                    _ = LoadUserAvatarAsync(_qq.AvatarUrl);
-                }
+                _ = LoadUserAvatarAsync(_qq.AvatarUrl);
             }
 
-            _ = LoadQQLikedIdsAsync();
+            _ = LoadQQLikedIdsAsync(generation);
         }
         catch (Exception ex)
         {
-            if (!quiet)
+            if (!quiet && CanApplyQqLibrary(generation))
                 ShowToast($"获取 QQ 歌单失败：{ex.Message}");
         }
         finally
@@ -5123,15 +5134,15 @@ public partial class MainWindow : Window
     }
 
     /// <summary>把 QQ "我喜欢" 的曲目 mid 抓进本地集合，收藏红心才能点亮。</summary>
-    private async Task LoadQQLikedIdsAsync()
+    private async Task LoadQQLikedIdsAsync(long generation)
     {
-        if (!_qq.HasCookie)
+        if (!CanApplyQqLibrary(generation))
             return;
 
         try
         {
             var liked = await _qq.GetPlaylistSongsAsync("liked", 0);
-            if (_activeSource != MusicSource.QQ)
+            if (!CanApplyQqLibrary(generation))
                 return;
 
             _qqLikedExternalIds.Clear();
@@ -5166,18 +5177,18 @@ public partial class MainWindow : Window
     }
 
     /// <summary>后台把 QQ 自建歌单（含"我喜欢"）或默认占位封面的歌单同步为首曲封面。</summary>
-    private async Task HydrateQQPlaylistFirstSongCoversAsync(List<PlaylistItem> playlists)
+    private async Task HydrateQQPlaylistFirstSongCoversAsync(List<PlaylistItem> playlists, long generation)
     {
         foreach (var pl in playlists)
         {
-            if (_activeSource != MusicSource.QQ)
+            if (!CanApplyQqLibrary(generation))
                 return;
             if (!pl.IsMine && !IsQqPlaceholderCover(pl.CoverUrl))
                 continue;
 
             var cacheKey = GetPlaylistCacheKey(pl);
             var cached = await GetCachedTracksAsync(cacheKey);
-            if (_activeSource != MusicSource.QQ)
+            if (!CanApplyQqLibrary(generation))
                 return;
 
             if (cached is { Count: > 0 })
@@ -5191,7 +5202,7 @@ public partial class MainWindow : Window
                 continue;
 
             var cover = await _qq.GetPlaylistFirstSongCoverAsync(pl.ExternalId, pl.ExternalKind);
-            if (_activeSource != MusicSource.QQ)
+            if (!CanApplyQqLibrary(generation))
                 return;
 
             if (!string.IsNullOrEmpty(cover))
@@ -5231,6 +5242,16 @@ public partial class MainWindow : Window
         {
             QQCookieStatusText.Text = "QQ 音乐：Cookie 已保存";
             QQCookieBox.Text = string.Empty;
+            _qqHeartSeeds.Clear();
+            _qqLikedExternalIds.Clear();
+            if (_activeSource == MusicSource.QQ)
+            {
+                ClearPlaylistSidebar();
+                RenderQqHeader(true);
+                _ = LoadUserAvatarAsync(_qq.AvatarUrl);
+                _ = RefreshAccountPanelAsync();
+            }
+            else UpdateSourceVisuals();
             ShowToast("QQ 音乐 Cookie 已保存，可以切到 QQ 源搜索了");
         }
         else
