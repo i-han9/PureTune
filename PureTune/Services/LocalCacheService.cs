@@ -87,4 +87,15 @@ public static class LocalCacheService
         }
         catch { }
     }
+
+    public static void InvalidatePlaylistTracks(string cacheKey)
+    {
+        try
+        {
+            var path = Path.Combine(PlaylistsDir, $"{cacheKey}.json");
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch { }
+    }
 }
