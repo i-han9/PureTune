@@ -1,3 +1,4 @@
+import { TrialPreferences } from './TrialAccess';
 import {useModalPresence} from './useModalPresence';
 import {QualityLabel, hasQualityAccess, qualityStyle, ToggleRow, NETEASE_QUALITIES, QQ_QUALITIES} from './SettingControls';
 import React, { useEffect, useRef, useState } from 'react';
@@ -816,6 +817,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {/* ── TAB 5: ACCOUNTS ──────────────────────────────────────── */}
             {tab === 'account' && (
               <>
+                <TrialPreferences settings={settings} update={onUpdateSettings} />
                 <div className="grid grid-cols-2 gap-3">
                   <div className="p-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col justify-between gap-3">
                     <div className="flex items-center gap-3">

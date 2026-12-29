@@ -13,7 +13,7 @@ using QRCoder;
 
 namespace CloudLitePlayer.Bridge;
 
-public sealed class PureTuneBridge
+public sealed partial class PureTuneBridge
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -383,6 +383,7 @@ public sealed class PureTuneBridge
 
         _player.PositionUpdated += (pos, dur) =>
         {
+            ObserveTrial(pos, dur);
             UpdateActiveLyricLine(pos);
             bool boundary = pos == TimeSpan.Zero || pos == dur;
             PushPosition(pos, dur, boundary);
@@ -396,6 +397,7 @@ public sealed class PureTuneBridge
 
         _player.TrackChanged += track =>
         {
+            StartTrialObservation();
             CheckHeartbeatTrack(track);
             var effectivePos = _player.Position > TimeSpan.Zero
                 ? _player.Position
@@ -560,6 +562,7 @@ public sealed class PureTuneBridge
         ++_heartbeatRequest;
         ++_playRequestSeq;
         _disposed = true;
+        StopTrialTimer();
         _spectrumTimer?.Stop();
         try
         {
@@ -693,6 +696,7 @@ public sealed class PureTuneBridge
                 "account.startQqQr" => await StartQqQrAsync(GetBool(p, "wechat")),
                 "account.pollQqQr" => await PollQqQrAsync(GetBool(p, "wechat")),
                 "account.loginQqCookie" => await LoginQqCookieAsync(GetStr(p, "cookie")),
+                "trial.status" => await TrialRpcAsync(p),
                 "account.logout" => await LogoutAsync(GetStr(p, "source")),
 
                 // Discovery & Library
@@ -873,6 +877,8 @@ public sealed class PureTuneBridge
             : MusicSource.Netease;
         ++_heartbeatRequest;
         _activeSource = target;
+        ScheduleTrialChecks();
+        NotifyTrial();
         _settings.LastMusicSource = target == MusicSource.QQ ? "QQ" : "Netease";
         _player.Quality = target == MusicSource.QQ ? _settings.QQQuality : _settings.Quality;
         AppSettingsService.SaveAsync(_settings);
@@ -966,6 +972,8 @@ public sealed class PureTuneBridge
         bool loggedIn = state.Status == QqQrStatus.Success;
         if (loggedIn)
         {
+            ++_trialQqRevision;
+            ClearTrial(MusicSource.QQ);
             _qqProfileReady = await _qq.LoadProfileAsync();
             _qqPlaylists = await _qq.GetUserPlaylistsAsync();
             if (_activeSource == MusicSource.QQ) await RefreshCollectedAlbumsAsync();
@@ -978,6 +986,8 @@ public sealed class PureTuneBridge
     {
         bool saved = _qq.SaveCookieString(cookie);
         if (!saved) return new { ok = false, message = "Cookie 格式无效，请包含 uin 与 qm_keyst" };
+        ++_trialQqRevision;
+        ClearTrial(MusicSource.QQ);
         bool ok = _qqProfileReady = await _qq.LoadProfileAsync();
         if (ok)
         {
@@ -992,6 +1002,8 @@ public sealed class PureTuneBridge
     {
         if (string.Equals(source, "QQ", StringComparison.OrdinalIgnoreCase))
         {
+            ++_trialQqRevision;
+            ClearTrial(MusicSource.QQ);
             _qq.ClearCookie();
             _qqPlaylists = [];
             _dailyTrackCache.TryRemove(MusicSource.QQ, out _);
@@ -1004,6 +1016,7 @@ public sealed class PureTuneBridge
         }
         else
         {
+            ClearTrial(MusicSource.Netease);
             _netease.Logout();
             _neteaseProfile = new UserProfile();
             _neteasePlaylists = [];
@@ -1843,10 +1856,16 @@ public sealed class PureTuneBridge
             _ = LoadTrackSidecarsAsync(track);
 
             var target = TargetQuality(track.Source);
-            var (url, isLocal, error, actual) = await ResolvePlayableUrlAsync(track, target);
+            StartTrialObservation();
+            var trialKey = TrialKey(track);
+            bool limited = false;
+            var (url, isLocal, error, actual) = await ResolvePlayableUrlAsync(track, target, () => limited = true);
             if (!Current()) return;
             if (string.IsNullOrEmpty(url))
             {
+                if ((limited || error == nameof(NeteaseApiClient.SongUrlFailureReason.VipRequired)) &&
+                    await RecordTrialAsync(track, trialKey, false)) return;
+                if (!Current()) return;
                 PushToast(error ?? $"《{track.Name}》暂无可用播放音源", "warn");
                 return;
             }
@@ -1950,7 +1969,7 @@ public sealed class PureTuneBridge
     }
 
     private async Task<(string? Url, bool IsLocal, string? Error, AudioQuality? Actual)> ResolvePlayableUrlAsync(
-        TrackItem track, AudioQuality target)
+        TrackItem track, AudioQuality target, Action? restricted = null)
     {
         if (track.Source == MusicSource.Local)
         {
@@ -1960,7 +1979,7 @@ public sealed class PureTuneBridge
         }
         if (track.Source == MusicSource.QQ)
         {
-            var (url, actual, err) = await _qq.GetSongUrlAsync(track.ExternalId, target, track.MediaMid);
+            var (url, actual, err) = await _qq.ResolveSongAccessAsync(track.ExternalId, target, track.MediaMid, default, restricted);
             return (url, false, err, actual);
         }
         long playId = track.CloudSongId > 0 ? track.CloudSongId : track.Id;
@@ -2388,6 +2407,8 @@ public sealed class PureTuneBridge
 
     private object UpdateSettingsRpc(JsonObject p)
     {
+        if (p["neteaseTrialReminder"] != null || p["qqTrialReminder"] != null || p["recheckTrialAccess"] != null)
+            UpdateTrialSettings(p);
         bool hotkeysTouched = false;
         if (p["themePreset"] != null)
         {
@@ -2656,6 +2677,7 @@ public sealed class PureTuneBridge
 
     private void PushLibraryUpdated()
     {
+        if (_trials.Count > 0) NotifyTrial();
         PostEvent("library.updated", new
         {
             activeSource = _activeSource.ToString(),
@@ -2720,6 +2742,9 @@ public sealed class PureTuneBridge
 
     private object BuildSettingsDto() => new
     {
+        neteaseTrialReminder = _settings.NeteaseTrialReminder,
+        qqTrialReminder = _settings.QqTrialReminder,
+        recheckTrialAccess = _settings.RecheckTrialAccess,
         themePreset = _settings.ThemePreset,
         isDark = IsDarkTheme,
         glassIntensity = _settings.GlassIntensity,
