@@ -1,0 +1,21 @@
+# Build outputs
+bin/
+obj/
+dist/
+share/
+release/
+PureTune/wwwroot/
+
+# Frontend dependencies & caches
+web/node_modules/
+web/dist/
+web/.vite/
+*.tsbuildinfo
+
+# IDE & OS files
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
