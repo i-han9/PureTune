@@ -90,8 +90,7 @@ PureTune 是一款专为追求**精致桌面质感、丝滑高帧率动效、发
 
 前往 [GitHub Releases](https://github.com/i-han9/PureTune/releases/latest) 下载：
 
-- **推荐（免环境便携版）**：下载 `PureTune_v1.4.0_win-x64_Portable.zip`，解压后直接双击 `PureTune.exe` 运行（已自包含 .NET 10 运行时，无需额外安装 .NET，依赖 Windows 10/11 自带的 Microsoft Edge WebView2 Runtime）。
-- **轻量版（已有 .NET 10 环境）**：下载 `PureTune_v1.4.0_win-x64_Lite_Net10.zip`（约 8 MB），解压后运行 `PureTune.exe`。
+- **免环境便携版**：下载 `PureTune_v1.4.0_win-x64_Portable.zip`，解压后直接双击 `PureTune.exe` 运行（已自包含 .NET 10 运行时，无需额外安装 .NET，依赖 Windows 10/11 自带的 Microsoft Edge WebView2 Runtime）。
 - 从旧版本升级时，已登录的网易云 / QQ 音乐账号及设置会自动保留。
 
 ---
