@@ -108,6 +108,9 @@ export interface AppSettingsDto {
   lyricsBackgroundStyle: string;
   enableLyricBlur: boolean;
   enableCoverRhythm: boolean;
+  lyricsPerformance?: number;
+  rhythmHz?: number;
+  flowHz?: number;
   enableLyricsVisualizer: boolean;
   showLyricsTranslation: boolean;
   showLyricsRomaji: boolean;
