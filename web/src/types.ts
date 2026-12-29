@@ -128,6 +128,7 @@ export interface AppSettingsDto {
   spatialClarity: number;
   loudnessNormEnabled: boolean;
   exclusiveMode: boolean;
+  recheckLogin?: boolean;
   desktopLyricsVisible: boolean;
   desktopLyricsOnMinimize: boolean;
   desktopLyricsClickThrough: boolean;
