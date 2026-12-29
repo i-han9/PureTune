@@ -13,7 +13,7 @@ import {
   Search,
   ArrowUpDown,
 } from 'lucide-react';
-import { AlbumItem, MusicSource, PlaylistItem, TrackArtist, TrackItem } from '../types';
+import { AlbumItem, MusicSource, TrackArtist, TrackItem } from '../types';
 import { resizeCoverUrl } from '../cover';
 import { TrackTable } from './TrackTable';
 import { HeartGlyph } from './HeartGlyph';
@@ -521,11 +521,11 @@ interface ArtistTracksViewProps {
   currentTrack: TrackItem | null;
   isPlaying: boolean;
   isLoading: boolean;
-  userPlaylists: PlaylistItem[];
+
   onPlayTrack: (t: TrackItem, queue?: TrackItem[], force?: boolean) => void;
   onInsertNext: (t: TrackItem) => void;
   onToggleLike: (t: TrackItem) => void;
-  onAddToPlaylist: (playlist: PlaylistItem, track: TrackItem) => void;
+  onAddToPlaylist: (track: TrackItem) => void;
   onOpenArtist: (artist: TrackArtist) => void;
   onOpenAlbumFromTrack: (t: TrackItem) => void;
   onBackToArtist: () => void;
@@ -536,7 +536,7 @@ export const ArtistTracksView: React.FC<ArtistTracksViewProps> = ({
   currentTrack,
   isPlaying,
   isLoading,
-  userPlaylists,
+
   onPlayTrack,
   onInsertNext,
   onToggleLike,
@@ -636,7 +636,7 @@ export const ArtistTracksView: React.FC<ArtistTracksViewProps> = ({
         currentTrack={currentTrack}
         isPlaying={isPlaying}
         isLoading={isLoading}
-        userPlaylists={userPlaylists}
+
         onPlay={(t, q) => onPlayTrack(t, q)}
         onInsertNext={onInsertNext}
         onToggleLike={onToggleLike}
