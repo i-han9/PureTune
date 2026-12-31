@@ -873,7 +873,8 @@ internal static partial class Program
             try
             {
                 using var client = new NeteaseApiClient(api, session, harness.Policy);
-                var path = await client.DownloadAudioToTempFileAsync("http://m801.music.126.net/audio.flac", 101);
+                using var lease = await client.DownloadAudioToTempFileAsync("http://m801.music.126.net/audio.flac", 101);
+                var path = lease?.FilePath;
                 Check(path != null && File.ReadAllText(path) == "song" && harness.Wires.Count == 3 && api.Calls == 0, "redirect audio download failed");
                 File.Delete(path!);
                 foreach (var wire in harness.Wires)
@@ -926,11 +927,11 @@ internal static partial class Program
             using var client = new NeteaseApiClient(handler, audioPolicy: harness.Policy);
             var directory = AppSettingsService.ActiveAudioTempCacheDir;
             await Throws<OperationCanceledException>(() => client.DownloadAudioToTempFileAsync("http://m801.music.126.net/audio", 919191, cancellation.Token));
-            Check(!Directory.GetFiles(Path.Combine(directory, "PureTune.Netease.Streams.v1"), "stream_919191_*").Any(), "cancelled download left a file");
+            Check(!Directory.GetFiles(Path.Combine(directory, "PureTune.Netease.Streams.v2"), "stream_919191_*").Any(), "cancelled download left a file");
             var truncated = new AudioHarness(index => "HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\nsong");
             using var broken = new NeteaseApiClient(new Fake((request, body, ct) => Task.FromResult(Json(Empty))), audioPolicy: truncated.Policy);
             Check(await broken.DownloadAudioToTempFileAsync("http://m801.music.126.net/audio", 919192) == null &&
-                !Directory.GetFiles(Path.Combine(directory, "PureTune.Netease.Streams.v1"), "stream_919192_*").Any(), "partial download left a file");
+                !Directory.GetFiles(Path.Combine(directory, "PureTune.Netease.Streams.v2"), "stream_919192_*").Any(), "partial download left a file");
         });
     }
 

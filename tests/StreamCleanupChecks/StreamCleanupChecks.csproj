@@ -7,7 +7,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../PureTune/Services/StreamTempStore.cs" Link="StreamTempStore.cs" />
     <ProjectReference Include="../../PureTune/PureTune.csproj" />
   </ItemGroup>
 </Project>

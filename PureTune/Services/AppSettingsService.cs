@@ -43,7 +43,7 @@ public class DeviceAudioProfile
 
 public class AppSettings
 {
-    public const string CurrentAppVersion = "1.4.0";
+    public const string CurrentAppVersion = "1.4.1";
 
     public string LastSeenVersion { get; set; } = string.Empty;
     // RosePaper (默认绯红浅白), Porcelain, WarmSand, Carbon, PureBlack, Dynamic
@@ -62,6 +62,7 @@ public class AppSettings
     public bool CoverAmbientOnHome { get; set; } = true;
     public bool EnableAmbientMotion { get; set; } = true;
     public bool IsSidebarCollapsed { get; set; } = false;
+    public bool HoverExpandSidebar { get; set; } = false;
     public bool EnableCoverRhythm { get; set; } = true;
     public bool EnableLyricsVisualizer { get; set; } = true;
     public bool EnableLyricBlur { get; set; } = true;
@@ -84,6 +85,8 @@ public class AppSettings
     public double Volume { get; set; } = 0.75;
     public bool IsMuted { get; set; } = false;
     public SavedTrackSnapshot? LastTrack { get; set; }
+    // 区分用户主动清空和旧版本尚未保存队列，避免重启后重新填充
+    public bool QueueCleared { get; set; }
     public double LastPositionSeconds { get; set; } = 0;
     public int LastPlayMode { get; set; } = 0;
     public AudioQuality Quality { get; set; } = AudioQuality.ExHigh;
@@ -249,28 +252,29 @@ public static class AppSettingsService
 
     public static string SetActiveAudioTempCacheDir(string? customDir)
     {
-        if (!string.IsNullOrWhiteSpace(customDir))
+        var next = DefaultAudioTempCacheDir;
+        try
         {
-            try
-            {
-                string full = Path.GetFullPath(customDir.Trim());
-                Directory.CreateDirectory(full);
-                _activeAudioTempCacheDir = full;
-                return full;
-            }
-            catch { }
+            if (!string.IsNullOrWhiteSpace(customDir))
+                next = Directory.CreateDirectory(Path.GetFullPath(customDir.Trim())).FullName;
         }
-        _activeAudioTempCacheDir = DefaultAudioTempCacheDir;
-        try { Directory.CreateDirectory(_activeAudioTempCacheDir); } catch { }
-        return _activeAudioTempCacheDir;
+        catch { next = DefaultAudioTempCacheDir; }
+        next = Path.TrimEndingDirectorySeparator(next);
+        lock (StreamTempStore.Gate)
+        {
+            StreamTempStore.Switched(_activeAudioTempCacheDir, next);
+            _activeAudioTempCacheDir = next;
+        }
+        return next;
     }
 
     /// <summary>
     /// 清理各平台专属子目录中符合临时文件命名规则的缓冲（同时扫默认目录与自定义目录）。
-    /// 正在播放中被锁定的文件安全跳过，绝不抛出异常或中断播放。
+    /// 绝不触碰自定义根目录中的用户自有文件；正在播放中被锁定的文件安全跳过。
     /// </summary>
     public static int CleanupAllStreamTempFiles(string? customDir = null, IReadOnlySet<string>? protectedPaths = null)
     {
+        StreamTempStore.RetryRetired();
         int removed = 0;
         var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { DefaultAudioTempCacheDir };
         if (!string.IsNullOrWhiteSpace(customDir))
@@ -387,7 +391,17 @@ public static class AppSettingsService
 
     private const int MaxSavedTracks = 500;
 
-    public static TrackItem[] CaptureQueue(IReadOnlyList<TrackItem> queue, long activeTrackId)
+    public static void ClearLastQueue()
+    {
+        try
+        {
+            if (File.Exists(LastQueuePath))
+                File.Delete(LastQueuePath);
+        }
+        catch { }
+    }
+
+    public static TrackItem[] CaptureQueue(IReadOnlyList<TrackItem> queue, long activeTrackId, MusicSource? activeSource = null)
     {
         int count = Math.Min(queue.Count, MaxSavedTracks);
         int start = 0;
@@ -395,7 +409,7 @@ public static class AppSettingsService
         {
             for (int i = 0; i < queue.Count; i++)
             {
-                if (queue[i].Id != activeTrackId) continue;
+                if (queue[i].Id != activeTrackId || (activeSource != null && queue[i].Source != activeSource)) continue;
                 start = Math.Clamp(i - 100, 0, queue.Count - count);
                 break;
             }
@@ -405,13 +419,13 @@ public static class AppSettingsService
         return snapshot;
     }
 
-    public static void SaveLastQueue(string sourceName, IReadOnlyList<TrackItem> queue, long activeTrackId, long likedPlaylistId = 0, string queueTitle = "")
+    public static void SaveLastQueue(string sourceName, IReadOnlyList<TrackItem> queue, long activeTrackId, long likedPlaylistId = 0, string queueTitle = "", MusicSource? activeSource = null)
     {
         try
         {
             if (queue == null || queue.Count == 0) return;
 
-            if (queue.Count > MaxSavedTracks) queue = CaptureQueue(queue, activeTrackId);
+            if (queue.Count > MaxSavedTracks) queue = CaptureQueue(queue, activeTrackId, activeSource);
             int count = queue.Count;
             var list = new List<SavedTrackSnapshot>(count);
             for (int i = 0; i < count; i++)

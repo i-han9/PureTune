@@ -47,12 +47,41 @@ using (var handle = File.OpenRead(recent))
 }
 if (StreamTempStore.Inspect(custom, MusicSource.Netease, DateTime.MaxValue).Removed != 1 || !File.Exists(other))
     throw new Exception("手动清理隔离");
-if (AppSettingsService.CleanupAllStreamTempFiles(custom) != 1 || File.Exists(other) ||
+var exitNe = FileIn(netease, Name(29));
+if (AppSettingsService.CleanupAllStreamTempFiles(custom) != 2 || File.Exists(other) || File.Exists(exitNe) ||
     !File.Exists(keep) || !File.Exists(nested) || !File.Exists(personal) || !File.Exists(recording))
     throw new Exception("退出清理边界");
 Console.WriteLine("通过 双平台统计、过期、文件锁、手动及退出清理");
 foreach (string file in new[] { personal, recording, keep, nested }) File.Delete(file);
 Directory.Delete(Path.GetDirectoryName(nested)!);
+var second = Directory.CreateDirectory(Path.Combine(root, "second")).FullName;
+var collision = Directory.CreateDirectory(Path.Combine(second, Path.GetFileName(qq))).FullName;
+var ownedByUser = FileIn(collision, Name(30));
+try { StreamTempStore.Prepare(second, MusicSource.QQ); throw new Exception("未标记目录被接管"); }
+catch (IOException) { }
+StreamTempStore.Inspect(second, MusicSource.QQ, DateTime.MaxValue);
+if (!File.Exists(ownedByUser)) throw new Exception("未标记目录被清理");
+var pending = Path.Combine(qq, Name(31));
+using (var lease = new StreamTempStore.Lease(pending))
+{
+    AppSettingsService.SetActiveAudioTempCacheDir(second);
+    StreamTempStore.RetryRetired();
+    File.WriteAllText(pending, "fixture");
+    File.SetLastWriteTimeUtc(pending, DateTime.UtcNow.AddHours(-1));
+    StreamTempStore.Prepare(custom, MusicSource.QQ);
+    AppSettingsService.CleanupAllStreamTempFiles(custom);
+    if (!File.Exists(pending)) throw new Exception("下载交接或预取文件被删除");
+}
+if (File.Exists(pending)) throw new Exception("旧目录在释放后未重试");
+AppSettingsService.SetActiveAudioTempCacheDir(custom);
+var current = FileIn(qq, Name(32));
+StreamTempStore.RetryRetired();
+if (!File.Exists(current)) throw new Exception("过时任务清理了当前目录");
+File.Delete(current);
+File.Delete(ownedByUser);
+Directory.Delete(collision);
+Directory.Delete(second);
+foreach (var dir in new[]{ netease, qq }) File.Delete(Path.Combine(dir, ".puretune-owner"));
 Directory.Delete(netease);
 Directory.Delete(qq);
 Directory.Delete(custom);
