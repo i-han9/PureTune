@@ -20,8 +20,8 @@ interface Props {
 
 export function PageScene({pageId, memory, active, loaded, direction = 'forward', skeletonKind = 'home', error, retry, scrollRef, children}: Props) {
   const viewport = useRef<HTMLDivElement>(null);
-  const restored = useRef(loaded ? memory?.get(pageId) : undefined);
-  const [prepared, setPrepared] = useState(restored.current !== undefined);
+  const restored = useRef(memory?.get(pageId));
+  const [prepared, setPrepared] = useState(loaded && restored.current !== undefined);
   const [fresh, setFresh] = useState(true);
   const [skeleton, setSkeleton] = useState(restored.current === undefined);
   const wasActive = useRef(active);
@@ -37,7 +37,7 @@ export function PageScene({pageId, memory, active, loaded, direction = 'forward'
     if (!active) return;
     const el = viewport.current;
     scrollRef.current = el;
-    if (el && restored.current !== undefined) {
+    if (el && loaded && prepared && restored.current !== undefined) {
       el.scrollTop = restored.current;
       el.dispatchEvent(new Event('restore-scroll'));
       restored.current = undefined;
@@ -47,7 +47,7 @@ export function PageScene({pageId, memory, active, loaded, direction = 'forward'
       if (scrollRef.current === el) scrollRef.current = null;
       if (prepared) setFresh(false);
     };
-  }, [active, prepared, scrollRef, memory, pageId]);
+  }, [active, loaded, prepared, scrollRef, memory, pageId]);
 
   useLayoutEffect(() => {
     if (!active || !loaded || prepared) return;

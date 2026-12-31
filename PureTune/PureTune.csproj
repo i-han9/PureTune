@@ -15,8 +15,8 @@
     <Authors>i-han9</Authors>
     <Company>i-han9</Company>
     <Copyright>Copyright © 2026 i-han9</Copyright>
-    <Version>1.4.0</Version>
-    <Description>PureTune v1.4.0 — Modern WebView2 GPU Frontend + Native .NET 10 BASS Gapless Hi-Fi Audio Engine.</Description>
+    <Version>1.4.1</Version>
+    <Description>PureTune v1.4.1 — Modern WebView2 GPU Frontend + Native .NET 10 BASS Gapless Hi-Fi Audio Engine.</Description>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <PublishSingleFile>false</PublishSingleFile>
