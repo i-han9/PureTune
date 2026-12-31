@@ -48,8 +48,8 @@ internal static class Program
         Check(engine.SetExclusiveMode(true, out _), "enable exclusive output");
         Check(SpinWait.SpinUntil(() => engine.IsExclusiveModeActive, 2000), "acquire exclusive output when playing");
         engine.Pause();
-        Check(SpinWait.SpinUntil(() => !engine.IsPlaying, 2000) && engine.IsExclusiveModeRequested,
-            "pause interrupts playback and retains preference");
+        Check(SpinWait.SpinUntil(() => !engine.IsPlaying && !engine.IsExclusiveModeActive, 2000) && engine.IsExclusiveModeRequested,
+            "pause releases exclusive output and retains preference");
         engine.Resume();
         Check(SpinWait.SpinUntil(() => engine.IsPlaying && engine.IsExclusiveModeActive, 2000), "resume retains exclusive output");
         for (int i = 0; i < 20; ++i)

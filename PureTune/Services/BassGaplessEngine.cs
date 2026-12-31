@@ -1192,7 +1192,7 @@ public sealed class BassGaplessEngine : IDisposable
     /// </summary>
     public async Task<bool> PlayAsync(TrackItem track, string url, bool isLocalFile, TimeSpan? startPosition,
         bool startPlaying, CancellationToken ct, Func<bool>? isValid = null, long playbackGeneration = 0,
-        double? replayGainDb = null, double? replayPeak = null)
+        double? replayGainDb = null, double? replayPeak = null, Func<TimeSpan?>? latestPosition = null)
     {
         if (_disposed || ct.IsCancellationRequested) return false;
 
@@ -1282,31 +1282,29 @@ public sealed class BassGaplessEngine : IDisposable
             return false;
         }
 
-        if (startPosition is { } pos && pos > TimeSpan.Zero)
+        // 仅在新句柄上执行最新定位。若网络还在缓冲，每次重试都重新读取目标。
+        var appliedPosition = TimeSpan.Zero;
+        var deadline = Environment.TickCount64 + 12000;
+        while ((latestPosition?.Invoke() ?? startPosition) is { } pos && pos != appliedPosition)
         {
+            if (ct.IsCancellationRequested || _disposed || isValid?.Invoke() == false) break;
             long bytePos = Bass.ChannelSeconds2Bytes(newHandle, pos.TotalSeconds);
             bool positioned = bytePos >= 0 && Bass.ChannelSetPosition(newHandle, bytePos, PositionFlags.Bytes);
-            if (!positioned && !isLocalFile)
+            if (positioned)
             {
-                var deadline = Environment.TickCount64 + 12000;
-                while (!positioned && bytePos >= 0 && Environment.TickCount64 < deadline &&
-                       !ct.IsCancellationRequested && !_disposed && isValid?.Invoke() != false)
-                {
-                    try { await Task.Delay(50, ct).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { break; }
-
-                    if (ct.IsCancellationRequested || _disposed || isValid?.Invoke() == false) break;
-                    positioned = Bass.ChannelSetPosition(newHandle, bytePos, PositionFlags.Bytes);
-                }
+                appliedPosition = pos;
+                continue;
             }
-
-            if (!positioned)
+            if (!isLocalFile && bytePos >= 0 && Environment.TickCount64 < deadline)
             {
-                Bass.StreamFree(newHandle);
-                if (!ct.IsCancellationRequested && !_disposed && isValid?.Invoke() != false)
-                    ReportPlaybackFailure(track, url, "音频恢复位置定位失败", playbackGeneration);
-                return false;
+                try { await Task.Delay(50, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+                continue;
             }
+            Bass.StreamFree(newHandle);
+            if (!ct.IsCancellationRequested && !_disposed && isValid?.Invoke() != false)
+                ReportPlaybackFailure(track, url, "音频恢复位置定位失败", playbackGeneration);
+            return false;
         }
 
         int prevCur = 0;
@@ -1356,7 +1354,7 @@ public sealed class BassGaplessEngine : IDisposable
         _currentTrackSampleRate = trackRate;
 
         // 独占模式下若新曲采样率与当前硬件采样率不同，自动切换硬件采样率实现真·源码直出（如 44.1kHz <-> 96kHz）
-        if (_exclusiveActive && _exclusiveSink.NeedsSwitch(trackRate))
+        if (startPlaying && _exclusiveRequested && (!_exclusiveActive || _exclusiveSink.NeedsSwitch(trackRate)))
         {
             _currentHandle = 0;
             if (!SwitchToExclusiveLocked(trackRate, out string? exErr))
@@ -1603,6 +1601,11 @@ public sealed class BassGaplessEngine : IDisposable
             _isPlaying = false;
             if (_currentHandle != 0)
                 BassMix.ChannelFlags(_currentHandle, BassFlags.MixerChanPause, BassFlags.MixerChanPause);
+            if (_exclusiveActive)
+            {
+                SwitchToSharedLocked(out _);
+                NotifyStatusChanged();
+            }
         }
     }
 
@@ -1613,6 +1616,8 @@ public sealed class BassGaplessEngine : IDisposable
             _playWhenReady = true;
             if (_currentHandle != 0)
             {
+                if (_exclusiveRequested && !_exclusiveActive && !SetExclusiveMode(true, out _) && _mixer == 0)
+                    return;
                 BassMix.ChannelFlags(_currentHandle, 0, BassFlags.MixerChanPause);
                 _isPlaying = true;
             }

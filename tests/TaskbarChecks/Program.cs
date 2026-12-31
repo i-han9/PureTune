@@ -100,6 +100,11 @@ internal static class Program
         return pixel;
     }
 
+    [DllImport("user32.dll")]
+    private static extern bool GetClientRect(IntPtr hwnd, out ClientRect rect);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ClientRect { public int Left, Top, Right, Bottom; }
+
     private static Submission RequestBitmap(IntPtr hwnd, List<Submission> submissions, bool livePreview, int width, int height)
     {
         submissions.Clear();
@@ -109,8 +114,19 @@ internal static class Program
         var submission = submissions[0];
         Check(submission.LivePreview == livePreview, "DWM message routed to wrong native bitmap API");
         int side = Math.Min(Math.Clamp(width, 32, 1920), Math.Clamp(height, 32, 1080));
+        int expectedW = 960, expectedH = 540;
+        if (livePreview && GetClientRect(hwnd, out var rect))
+        {
+            int w = rect.Right - rect.Left, h = rect.Bottom - rect.Top;
+            if (w >= 64 && h >= 64)
+            {
+                var divisor = Math.Max(1d, Math.Max(w / 1280d, h / 720d));
+                expectedW = Math.Max(64, (int)Math.Round(w / divisor));
+                expectedH = Math.Max(64, (int)Math.Round(h / divisor));
+            }
+        }
         Check(livePreview
-                ? submission.Width is >= 64 and <= 1280 && submission.Height is >= 64 and <= 720
+                ? submission.Width == expectedW && submission.Height == expectedH
                 : submission.Width == side && submission.Height == side,
             $"DWM message dimensions mismatch: requested {width}x{height}, submitted {submission.Width}x{submission.Height}");
         return submission;
