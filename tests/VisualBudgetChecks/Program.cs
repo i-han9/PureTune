@@ -1,32 +1,47 @@
+using System.IO;
+using System.Text.Json;
 using CloudLitePlayer.Services;
-int count = 0;
-void Check(bool value, string label)
+
+// rates.json: monitor Hz -> Auto, Energy saving, Balanced, Smooth, Extreme.
+// Each pair is [rhythm, flow]. Neither expected rate is read from production code.
+var cases = JsonSerializer.Deserialize<Dictionary<int, int[][]>>(
+    File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "rates.json")))!;
+int checks = 0;
+var failures = new List<string>();
+void Check(bool ok, string message)
 {
-    if (!value) throw new InvalidOperationException(label);
-    ++count;
+    checks++;
+    if (!ok) failures.Add(message);
 }
-foreach (int hz in new[] { 30, 60, 75, 90, 120, 144, 160, 165, 240, 360 })
+
+foreach (var (hz, profiles) in cases)
+{
+    Check(profiles.Length == 5, $"missing profile at {hz}");
+    for (int mode = 0; mode < 5; mode++)
+    {
+        var expected = new VisualBudget(profiles[mode][0], profiles[mode][1]);
+        var actual = VisualBudget.For(mode, hz);
+        Check(expected == actual, $"{hz} Hz profile {mode}: expected {expected}, got {actual}");
+    }
+}
+Check(cases.Count == 36, "incomplete rate matrix");
+Check(VisualBudget.For(-1, 30) == new VisualBudget(24, 30), "unknown mode at 30");
+Check(VisualBudget.For(5, 160) == new VisualBudget(60, 30), "unknown mode at 160");
+
+foreach (var (display, target, row) in new[] {
+    (480,30,30), (144,60,60), (160,120,120), (30,120,30), (75,120,75),
+    (0,30,30), (0,120,60), (160,-1,160), (160,999,160), (480,0,480) })
 {
     for (int mode = 0; mode < 5; mode++)
     {
-        var cap = VisualBudget.For(mode, hz);
-        Check(cap.FlowHz <= cap.RhythmHz && cap.RhythmHz <= hz, "cap");
-        if (mode == 4) Check(cap.FlowHz == hz, "high refresh");
-        VisualClock rhythm = default, flow = default;
-        int frames = 0, backgrounds = 0;
-        for (int i = 0; i <= hz * 10; i++)
-        {
-            double now = i / (double)hz;
-            if (!rhythm.TryStep(now, cap.RhythmHz, out _)) continue;
-            frames++;
-            if (flow.TryStep(now, cap.FlowHz, out _)) backgrounds++;
-        }
-        Check(Math.Abs(frames - cap.RhythmHz * 10) <= 1, "rhythm cadence");
-        Check(Math.Abs(backgrounds - cap.FlowHz * 10) <= 2, $"background cadence {mode} {hz} {backgrounds}");
-        Check(!rhythm.TryStep(100, cap.RhythmHz, out _), "no burst on resume");
-        Check(!rhythm.TryStep(101, 1, out _), "mode reset");
+        var pair = cases[row][mode];
+        var actual = VisualBudget.For(mode, display, target);
+        Check(actual == new VisualBudget(pair[0], pair[1]), $"display={display}, target={target}, mode={mode}");
     }
 }
-Check(VisualBudget.For(4, 0).FlowHz == 60, "missing display info");
-Check(VisualBudget.For(-1, 160) == VisualBudget.For(0, 160), "setting fallback");
-Console.WriteLine($"通过 {count} 项节奏与刷新率检查");
+Check(VisualBudget.For(4, 480).SpectrumHz == 48, "FFT ceiling");
+Check(VisualBudget.For(0, 30).SpectrumHz == 24, "FFT on low refresh");
+
+Console.WriteLine($"{cases.Count} rows, {checks} checks, {failures.Count} failures");
+foreach (var failure in failures.Take(10)) Console.Error.WriteLine(failure);
+return failures.Count == 0 ? 0 : 1;

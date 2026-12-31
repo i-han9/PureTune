@@ -7,6 +7,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <None Update="rates.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../../PureTune/Services/VisualBudget.cs" Link="VisualBudget.cs" />
   </ItemGroup>
 </Project>

@@ -614,9 +614,22 @@ public sealed class PureTuneBridge
     }
 
     private VisualBudget _budget;
+    private IntPtr _visualMonitor;
     private void RefreshVisualBudget()
     {
-        _budget = VisualBudget.For(_settings.LyricsPerformance, AppSettingsService.GetMonitorRefreshRate());
+        int hz = AppSettingsService.GetMonitorRefreshRateForHandle(_visualMonitor);
+        _budget = VisualBudget.For(_settings.LyricsPerformance, hz, _settings.TargetFps);
+    }
+
+    internal void SyncVisualMonitor(IntPtr monitor, bool force = false)
+    {
+        if (_disposed || (!force && monitor == _visualMonitor)) return;
+        _visualMonitor = monitor;
+        var previous = _budget;
+        RefreshVisualBudget();
+        if (previous == _budget) return;
+        SyncSpectrumTimer();
+        PostEvent("settings.updated", BuildSettingsDto());
     }
 
     private void SyncSpectrumTimer()
@@ -629,7 +642,7 @@ public sealed class PureTuneBridge
         }
         if (_budget.RhythmHz <= 0) RefreshVisualBudget();
         _spectrumTimer ??= new DispatcherTimer(DispatcherPriority.Render);
-        _spectrumTimer.Interval = TimeSpan.FromMilliseconds(1000d / _budget.RhythmHz);
+        _spectrumTimer.Interval = TimeSpan.FromMilliseconds(1000d / _budget.SpectrumHz);
         _spectrumTimer.Tick -= OnSpectrumTick;
         _spectrumTimer.Tick += OnSpectrumTick;
         if (!_spectrumTimer.IsEnabled) _spectrumTimer.Start();

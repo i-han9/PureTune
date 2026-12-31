@@ -1,3 +1,4 @@
+import { VisualScheduler } from '../visualClock';
 import { startTitleDrag } from '../windowEvents';
 import {BufferedCover} from './BufferedCover';
 import { MarqueeText } from './MarqueeText';
@@ -249,7 +250,8 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
   const durationSecond = useRef(-1);
   const wordFrame = useRef<((ms: number) => void) | null>(null);
   const dotFrame = useRef<((ms: number) => void) | null>(null);
-  const waveFrame = useRef<((now: number) => void) | null>(null);
+  const visuals = useMemo(() => new VisualScheduler(), []);
+  const silkField = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(!document.hidden);
   const [boundary, setBoundary] = useState<{line: number; cue: BreakCue | null}>({line: -1, cue: null});
   const lastBoundary = useRef(boundary);
@@ -380,7 +382,7 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
   useEffect(() => {
     let raf = 0;
     let nextFrame = 0;
-    // 30fps during normal singing/wave (silky smooth, cuts GPU+Renderer CPU ~45%); 60fps when interlude dots or active scrubbing
+    // Lyrics keep their own cadence. Neither decoration is gated by it.
     const frameInterval =
       coverFocus && !settings.enableLyricsVisualizer
         ? 200
@@ -390,12 +392,12 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
     const tick = (timestamp: number) => {
       if (document.hidden) return;
       raf = requestAnimationFrame(tick);
-      if (draggingMs === null && timestamp + .6 < nextFrame) return;
-      nextFrame = (timestamp - nextFrame > frameInterval * 2 ? timestamp : nextFrame) + frameInterval;
-      const now = performance.now();
-      const anchor = lastSyncRef.current;
-      paint(anchor.pos + (now - anchor.perf));
-      waveFrame.current?.(now);
+      if (draggingMs !== null || timestamp + .6 >= nextFrame) {
+        nextFrame = (timestamp - nextFrame > frameInterval * 2 ? timestamp : nextFrame) + frameInterval;
+        const anchor = lastSyncRef.current;
+        paint(anchor.pos + (performance.now() - anchor.perf));
+      }
+      visuals.frame(timestamp);
     };
     const visibility = () => {
       cancelAnimationFrame(raf);
@@ -408,7 +410,7 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
       document.removeEventListener('visibilitychange', visibility);
       cancelAnimationFrame(raf);
     };
-  }, [open, player.isPlaying, coverFocus, settings.enableLyricsVisualizer, activeBreak, draggingMs, paint]);
+  }, [open, player.isPlaying, coverFocus, settings.enableLyricsVisualizer, activeBreak, draggingMs, paint, visuals]);
 
   // Commit new line coordinates before enabling the normal wave transitions.
   useLayoutEffect(() => {
@@ -429,11 +431,12 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
 
   const resizing = fsPhase === 'out';
   const wasResizing = useRef(false);
-  const pauseWave = useRef(false);
   useLayoutEffect(() => {
-    pauseWave.current = !!fsPhase;
     if (fsPhase === 'out') wasResizing.current = true;
-  }, [fsPhase]);
+    const running = open && visible && player.isPlaying && !fsPhase;
+    visuals.rhythm.setRate(running ? (settings.rhythmHz ?? 30) : 0);
+    visuals.flow.setRate(running ? (settings.flowHz ?? 30) : 0);
+  }, [visuals, open, visible, player.isPlaying, fsPhase, settings.rhythmHz, settings.flowHz]);
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     const line = lineRefs.current[Math.max(0, effectiveActiveIndex)];
@@ -494,7 +497,7 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
     ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
     const front = new Float64Array(count);
     const back = new Float64Array(count);
-    let phase = 0, lastDraw = -Infinity;
+    let phase = 0;
 
     const drawLayer = (
       levels: Float64Array,
@@ -535,11 +538,7 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
       ctx.fill();
     };
 
-    waveFrame.current = now => {
-      if (pauseWave.current || now - lastDraw + 0.5 < 1000 / (settings.rhythmHz || 30)) return;
-      const dt = lastDraw === -Infinity ? 0.033 : Math.min(0.08, Math.max(0.001, (now - lastDraw) / 1000));
-      lastDraw = now;
-
+    visuals.rhythm.setRenderer(dt => {
       const levels = bins;
       let avgEnergy = 0;
       if (levels) {
@@ -582,13 +581,13 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
       ctx.clearRect(0, 0, w, h);
       drawLayer(back, 4.5, 0.22, 0.55, 0.09, 0);
       drawLayer(front, 2.8, 0.36, 0.52, 0.14, 0.015);
-    };
+    });
     return () => {
       off();
-      waveFrame.current = null;
+      visuals.rhythm.setRenderer(null);
       ctx.clearRect(0, 0, w, h);
     };
-  }, [open, visible, settings.enableLyricsVisualizer, settings.rhythmHz, player.isPlaying]);
+  }, [open, visible, settings.enableLyricsVisualizer, visuals, player.isPlaying]);
 
   // Auto-hide BOTH top bar AND playback controls after 3.5s mouse idle when enabled
   useEffect(() => {
@@ -699,6 +698,26 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
           : Repeat;
 
   const isCinematic = settings.lyricsBackgroundStyle === 'CinematicCover';
+  useLayoutEffect(() => {
+    const field = silkField.current;
+    if (!field) return;
+    // Keep the original CSS paths/durations. Both paused sheets advance on
+    // one flow tick, including across the unequal 52% / 48% keyframes.
+    const sheets = Array.from(field.children).flatMap(sheet => sheet.getAnimations());
+    let time = Number(sheets[0]?.currentTime ?? 0);
+    const advance = (dt: number) => {
+      time += dt * 1000;
+      for (const sheet of sheets) sheet.currentTime = time;
+    };
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = () => visuals.flow.setRenderer(reduced.matches ? null : advance);
+    sync();
+    reduced.addEventListener('change', sync);
+    return () => {
+      reduced.removeEventListener('change', sync);
+      visuals.flow.setRenderer(null);
+    };
+  }, [visuals, isCinematic, track?.coverUrl]);
 
   const scrubbing = draggingMs !== null;
   // 离屏行只保留测量所需的排版，复用节点，进入可见范围后再更新扫色和波浪。
@@ -834,10 +853,7 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
       }`}
     >
       {isCinematic && track?.coverUrl ? (
-        <div className="silk-field" style={{
-          '--silk-out': 'steps(' + Math.round(37 * (settings.flowHz || 30) / 2) + ', end)',
-          '--silk-back': 'steps(' + Math.round(43 * (settings.flowHz || 30) / 2) + ', end)'
-        } as React.CSSProperties} data-moving={open && visible && player.isPlaying} aria-hidden="true">
+        <div className="silk-field" ref={silkField} aria-hidden="true">
           <div className="silk-sheet"><div className="silk-texture"><BufferedCover url={resizeCoverUrl(track.coverUrl, 120)} /></div></div>
           <div className="silk-sheet"><div className="silk-texture"><BufferedCover url={resizeCoverUrl(track.coverUrl, 120)} /></div></div>
         </div>

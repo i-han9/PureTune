@@ -100,6 +100,8 @@ public partial class MainWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         _hwndSource = HwndSource.FromHwnd(hwnd);
         _hwndSource?.AddHook(WndProc);
+        _bridge.SyncVisualMonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+        LocationChanged += (_, _) => _bridge.SyncVisualMonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
         _showInstanceMsg = App.RegisterWindowMessageW(App.ShowInstanceMessageName);
 
         UpdateThemeSurface(_bridge.IsDarkTheme);
@@ -771,6 +773,9 @@ public partial class MainWindow : Window
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg == 0x007E) // WM_DISPLAYCHANGE, 刷新率改变时屏幕句柄可能不变
+            _bridge.SyncVisualMonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), force: true);
+
         // WindowChrome temporarily clears WS_VISIBLE for caption updates.
         // Keep the WebView child presented while Windows updates the native title.
         if (msg == WM_SETTEXT)
