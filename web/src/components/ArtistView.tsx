@@ -1,4 +1,4 @@
-import { albumColumns, albumMoved } from '../albumGrid';
+import { albumColumns, albumMoved, albumPreview, albumPressMatches } from '../albumGrid';
 import { observeSize } from '../windowEvents';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -22,7 +22,7 @@ import { useModalPresence } from './useModalPresence';
 
 function AlbumGrid({ children }: React.PropsWithChildren) {
   const node = useRef<HTMLDivElement>(null);
-  const down = useRef<{ target: EventTarget; x: number; y: number } | null>(null);
+  const down = useRef<{ target: EventTarget; id?: string; x: number; y: number } | null>(null);
   const [columns, setColumns] = useState(4);
   useLayoutEffect(() => {
     const el = node.current!;
@@ -34,7 +34,7 @@ function AlbumGrid({ children }: React.PropsWithChildren) {
   }, []);
   return <div ref={node} className="tab-grid-enter grid gap-5"
     style={{gridTemplateColumns: 'repeat(' + columns + ', minmax(0, 1fr))'}}
-    onPointerDownCapture={e => { down.current = {target: e.target, x: e.clientX, y: e.clientY}; }}
+    onPointerDownCapture={e => { down.current = {target: e.target, id: (e.target as Element).closest<HTMLElement>('[data-album-id]')?.dataset.albumId, x: e.clientX, y: e.clientY}; }}
     onPointerMoveCapture={e => {
       const p = down.current;
       if (p && albumMoved(p.x, p.y, e.clientX, e.clientY)) down.current = null;
@@ -44,7 +44,9 @@ function AlbumGrid({ children }: React.PropsWithChildren) {
     onClickCapture={e => {
       const p = down.current;
       down.current = null;
-      if (e.detail && (!p || p.target !== e.target || albumMoved(p.x, p.y, e.clientX, e.clientY))) e.stopPropagation();
+      if (e.detail && (!p || p.target !== e.target ||
+          !albumPressMatches(p.id, (e.target as Element).closest<HTMLElement>('[data-album-id]')?.dataset.albumId) ||
+          albumMoved(p.x, p.y, e.clientX, e.clientY))) e.stopPropagation();
     }}>{children}</div>;
 }
 
@@ -204,7 +206,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({
     return albumTab === 'albums' ? fullAlbums : albumTab === 'singles' ? singleEps : sortedAlbums;
   }, [albumTab, fullAlbums, singleEps, sortedAlbums]);
 
-  const previewAlbums = useMemo(() => activeAlbums.slice(0, 10), [activeAlbums]);
+  const previewAlbums = useMemo(() => albumPreview(activeAlbums), [activeAlbums]);
   const topTracksPreview = useMemo(() => artist.tracks.slice(0, 24), [artist.tracks]);
 
   const isSameTrack = (t: TrackItem) =>
@@ -456,6 +458,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({
             {previewAlbums.map((al) => (
               <div
                 key={`aral-${al.source}-${al.id}-${al.externalId}`}
+                data-album-id={JSON.stringify([al.source, al.id, al.externalId])}
                 onClick={() => onOpenAlbum(al)}
                 className="group cursor-pointer shelf-card-lift"
               >
@@ -800,6 +803,7 @@ export const ArtistAlbumsView: React.FC<ArtistAlbumsViewProps> = ({
           {visibleAlbums.map((al, i) => (
             <div
               key={`all-al-${al.source}-${al.id}-${al.externalId}`}
+              data-album-id={JSON.stringify([al.source, al.id, al.externalId])}
               onClick={() => onOpenAlbum(al)}
               style={{ contentVisibility: "auto", containIntrinsicSize: "auto 240px", '--delay': `${Math.min(i, 19) * 18}ms` } as React.CSSProperties}
               className={`group cursor-pointer shelf-card-lift ${i < 20 ? 'entry-row' : ''}`}

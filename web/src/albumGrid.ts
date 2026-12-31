@@ -1,3 +1,8 @@
+export function albumPreview<T>(items: T[]) { return items.slice(0, 10); }
+export function albumPressMatches(pressed: string | undefined, current: string | undefined) {
+  return !!pressed && pressed === current;
+}
+
 // Size against the content column, including when the sidebar is open.
 export function albumColumns(width: number): number {
   return Math.max(1, Math.min(8, Math.floor((width + 20) / 180)));
