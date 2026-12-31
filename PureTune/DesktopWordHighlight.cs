@@ -18,6 +18,9 @@ internal sealed class DesktopWordHighlight
     private readonly List<(LyricWord Word, TextEffect Effect)> _spans = [];
     public bool IsAttached => _target != null;
 
+    public static string StaticText(LyricLine? line, string fallback) =>
+        string.IsNullOrWhiteSpace(line?.Text) ? fallback : line.Text.Trim();
+
     public static bool Enabled(string mode, bool follow, bool game, LyricLine line)
         => !game && line.Words.Count is > 0 and <= 512 && mode switch
         {

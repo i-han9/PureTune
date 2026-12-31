@@ -21,6 +21,14 @@ public partial class DesktopLyricsWindow : Window
     private bool _gameMode;
     private readonly DesktopWordHighlight _words = new();
 
+    private (LyricLine Line, TimeSpan Position, string Mode, bool Follow)? _awaitingRow;
+
+    private void LyricTextLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_closed && IsVisible && _awaitingRow is { } pending)
+            UpdateWords(pending.Line, pending.Position, pending.Mode, pending.Follow);
+    }
+
     public void UpdateWords(LyricLine? line, TimeSpan position, string mode, bool follow)
     {
         if (line == null || !DesktopWordHighlight.Enabled(mode, follow, _gameMode, line))
@@ -31,6 +39,7 @@ public partial class DesktopLyricsWindow : Window
 
         if (!_words.IsAttached)
         {
+            _awaitingRow = (line, position, mode, follow);
             TextBlock? target = MainLyricText;
             if (_isImmersiveMode)
             {
@@ -40,11 +49,12 @@ public partial class DesktopLyricsWindow : Window
             }
             if (target == null || !target.IsLoaded || string.IsNullOrEmpty(target.Text)) return;
             _words.Attach(target, line);
+            if (_words.IsAttached) _awaitingRow = null;
         }
         _words.Paint(position);
     }
 
-    private void ClearWords() => _words.Clear();
+    private void ClearWords() { _awaitingRow = null; _words.Clear(); }
 
     public sealed class DesktopLyricItem : INotifyPropertyChanged
     {
@@ -583,6 +593,7 @@ public partial class DesktopLyricsWindow : Window
         bool clickThrough,
         bool gameMode = false)
     {
+        ClearWords();
         _gameMode = gameMode;
         _isImmersiveMode = !_gameMode && !string.Equals(style, "Classic", StringComparison.OrdinalIgnoreCase);
         _classicFontSize = Math.Clamp(classicFontSize, 16.0, 48.0);
@@ -626,6 +637,8 @@ public partial class DesktopLyricsWindow : Window
         enabled |= _gameMode;
         _isClickThrough = enabled;
         IsHitTestVisible = !enabled;
+        ControlBar.IsHitTestVisible = !enabled;
+        if (!enabled && IsMouseOver) SetHoverUiVisible(true);
         if (enabled)
         {
             _isDraggingControl = false;
@@ -925,7 +938,7 @@ public partial class DesktopLyricsWindow : Window
         ClearWords();
         if (_gameMode)
         {
-            GameLyricText.Text = line?.Text ?? _fallbackTitle;
+            GameLyricText.Text = DesktopWordHighlight.StaticText(line, _fallbackTitle);
             return;
         }
         // 1) 更新传统单行模式文本

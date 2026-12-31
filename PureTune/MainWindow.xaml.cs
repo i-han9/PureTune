@@ -189,7 +189,7 @@ public partial class MainWindow : Window
                 CoreWebView2HostResourceAccessKind.Allow);
 
             // 拦截本地音频嵌入封面请求：https://localart.puretune.local/?path=<urlEncoded>
-            core.AddWebResourceRequestedFilter("https://localart.puretune.local/*", CoreWebView2WebResourceContext.Image);
+            core.AddWebResourceRequestedFilter("https://localart.puretune.local/*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += OnLocalArtResourceRequested;
 
             core.WebMessageReceived += (_, args) => _bridge.HandleWebMessage(args.WebMessageAsJson);
@@ -228,33 +228,79 @@ public partial class MainWindow : Window
     }
 
     // The dispatcher owns the cache and coalesces concurrent requests for the same thumbnail.
-    private readonly Dictionary<(string Path, int Width), Task<byte[]?>> _artRequests = new();
-    private readonly Dictionary<(string Path, int Width), byte[]> _artCache = new();
+    private readonly Dictionary<(string Path, int Width), Task<(byte[] Bytes, string Mime)?>> _artRequests = new();
+    private readonly Dictionary<(string Path, int Width), (byte[] Bytes, string Mime)> _artCache = new();
     private readonly Queue<(string Path, int Width)> _artOrder = new();
     private readonly SemaphoreSlim _artSlots = new(2);
     private int _artBytes;
 
-    private async Task<byte[]?> DecodeArtAsync(string path, int width)
+    private async Task<(byte[] Bytes, string Mime)?> DecodeArtAsync(string path, int width)
     {
         await _artSlots.WaitAsync().ConfigureAwait(false);
         try
         {
-            return await Task.Run(() =>
+            return await Task.Run<(byte[] Bytes, string Mime)?>(() =>
             {
-                var bytes = LocalMusicMetadataReader.TryRead(path)?.Picture;
-                if (bytes is not { Length: > 0 } || width == 0) return bytes;
-                using var input = new MemoryStream(bytes, writable: false);
-                var bmp = new BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.DecodePixelWidth = width;
-                bmp.StreamSource = input;
-                bmp.EndInit();
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(bmp));
-                using var output = new MemoryStream();
-                encoder.Save(output);
-                return output.ToArray();
+                byte[]? bytes = null;
+                string mime = "image/jpeg";
+
+                if (File.Exists(path))
+                {
+                    string ext = Path.GetExtension(path);
+                    if (ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                        ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+                        ext.Equals(".png", StringComparison.OrdinalIgnoreCase) ||
+                        ext.Equals(".webp", StringComparison.OrdinalIgnoreCase) ||
+                        ext.Equals(".bmp", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bytes = File.ReadAllBytes(path);
+                        mime = LocalMusicMetadataReader.DetectImageMime(bytes);
+                    }
+                    else
+                    {
+                        var cover = LocalMusicMetadataReader.TryReadCover(path);
+                        if (cover is { } c)
+                        {
+                            bytes = c.Bytes;
+                            mime = c.MimeType;
+                        }
+                    }
+                }
+                else
+                {
+                    // 兼容旧快照里的 embedded:<SHA256> 缓存键
+                    bytes = ImageCacheService.TryReadEmbeddedCoverBytes(path);
+                    if (bytes is { Length: > 0 })
+                        mime = LocalMusicMetadataReader.DetectImageMime(bytes);
+                }
+
+                if (bytes is not { Length: > 0 }) return null;
+                if (width <= 0) return (bytes, mime);
+
+                try
+                {
+                    using var input = new MemoryStream(bytes, writable: false);
+                    var bmp = new BitmapImage();
+                    bmp.BeginInit();
+                    bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    bmp.DecodePixelWidth = width;
+                    bmp.StreamSource = input;
+                    bmp.EndInit();
+                    bmp.Freeze();
+
+                    BitmapEncoder encoder = mime == "image/png"
+                        ? new PngBitmapEncoder()
+                        : new JpegBitmapEncoder { QualityLevel = 90 };
+                    encoder.Frames.Add(BitmapFrame.Create(bmp));
+                    using var output = new MemoryStream();
+                    encoder.Save(output);
+                    return (output.ToArray(), mime == "image/png" ? "image/png" : "image/jpeg");
+                }
+                catch
+                {
+                    // 遇到 WebP 等 WPF WIC 不一定装有解码器的格式，直接透传原图给 Chromium 原生解码
+                    return (bytes, mime);
+                }
             }).ConfigureAwait(false);
         }
         finally { _artSlots.Release(); }
@@ -267,32 +313,44 @@ public partial class MainWindow : Window
         {
             var query = System.Web.HttpUtility.ParseQueryString(new Uri(e.Request.Uri).Query);
             string? path = query["path"];
-            if (string.IsNullOrWhiteSpace(path)) return;
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                if (!_isReallyExiting)
+                    e.Response = WebView.CoreWebView2.Environment.CreateWebResourceResponse(Stream.Null, 404, "Not Found", "");
+                return;
+            }
             int width = query["w"] switch { "120" => 120, "360" => 360, "800" => 800, _ => 0 };
             var key = (path, width);
-            if (!_artCache.TryGetValue(key, out var bytes))
+            if (!_artCache.TryGetValue(key, out var item))
             {
                 bool owner = !_artRequests.TryGetValue(key, out var request);
                 if (owner) _artRequests[key] = request = DecodeArtAsync(path, width);
-                try { bytes = await request!; }
+                (byte[] Bytes, string Mime)? decoded;
+                try { decoded = await request!; }
                 finally { if (owner) _artRequests.Remove(key); }
-                if (bytes is not { Length: > 0 }) return;
-                const int budget = 8 * 1024 * 1024;
-                if (owner && width > 0 && bytes.Length <= budget)
+                if (decoded is not { Bytes.Length: > 0 } valid)
                 {
-                    while (_artBytes + bytes.Length > budget || _artCache.Count >= 160)
+                    if (!_isReallyExiting)
+                        e.Response = WebView.CoreWebView2.Environment.CreateWebResourceResponse(Stream.Null, 404, "Not Found", "");
+                    return;
+                }
+                item = valid;
+                const int budget = 8 * 1024 * 1024;
+                if (owner && width > 0 && item.Bytes.Length <= budget)
+                {
+                    while (_artBytes + item.Bytes.Length > budget || _artCache.Count >= 160)
                     {
-                        if (_artCache.Remove(_artOrder.Dequeue(), out var expired)) _artBytes -= expired.Length;
+                        if (_artCache.Remove(_artOrder.Dequeue(), out var expired)) _artBytes -= expired.Bytes.Length;
                     }
-                    _artCache[key] = bytes;
+                    _artCache[key] = item;
                     _artOrder.Enqueue(key);
-                    _artBytes += bytes.Length;
+                    _artBytes += item.Bytes.Length;
                 }
             }
             if (_isReallyExiting) return;
-            string type = width > 0 ? "image/png" : "image/jpeg";
             e.Response = WebView.CoreWebView2.Environment.CreateWebResourceResponse(
-                new MemoryStream(bytes, writable: false), 200, "OK", $"Content-Type: {type}\r\nCache-Control: public, max-age=86400");
+                new MemoryStream(item.Bytes, writable: false), 200, "OK",
+                $"Content-Type: {item.Mime}\r\nCache-Control: public, max-age=86400\r\nAccess-Control-Allow-Origin: *");
         }
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.Message); }
         finally { try { deferral.Complete(); } catch (COMException) { } }

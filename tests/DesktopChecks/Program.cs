@@ -69,6 +69,34 @@ internal static class Program
             && BindingOperations.IsDataBound(block, TextBlock.TextProperty), "清理后保留绑定");
         highlight.Attach(block, new() { Words = [new() { Text = "A" }] });
         Check(block.TextEffects.Count == 0, "文本不匹配");
+        Check(DesktopWordHighlight.StaticText(new() { Text = "  " }, "title") == "title", "空白行回退");
+        Check(DesktopWordHighlight.StaticText(null, "title") == "title", "无歌词回退");
+        Check(DesktopWordHighlight.StaticText(new() { Text = " text " }, "title") == "text", "有歌词显示");
+        var window = new DesktopLyricsWindow { ShowActivated = false, ShowInTaskbar = false };
+        void Configure(bool game)
+        {
+            window.ApplySavedConfig("Immersive", 24, 20, 1, 600, 120, 520, 400, null, null, false, false, game);
+            window.SetTopmost(false);
+        }
+        try
+        {
+            Configure(true);
+            window.Show();
+            var track = new TrackItem { Name = "Sample" };
+            window.SetLyricsList([line], track);
+            window.UpdateActiveLine(0, new LyricLine { Text = "  " });
+            Check(window.Topmost && !window.IsHitTestVisible && window.GameLyricText.Text == "Sample", "游戏置顶和空白回退");
+            Configure(false);
+            Check(!window.Topmost && window.IsHitTestVisible && window.ControlBar.IsHitTestVisible, "退出后还原置顶与交互");
+            window.SetLyricsList([line], track);
+            window.UpdateActiveLine(0, line);
+            window.UpdateWords(line, TimeSpan.FromMilliseconds(500), "Timed", true);
+            window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            var row = (ContentPresenter)window.ImmersiveLyricsItemsControl.ItemContainerGenerator.ContainerFromIndex(0);
+            var text = (TextBlock)row.ContentTemplate.FindName("DesktopLineText", row);
+            Check(text.TextEffects.Count == 2, "暂停状态下延迟创建行仍高亮");
+        }
+        finally { window.Close(); }
         Console.WriteLine($"DesktopChecks passed: {count}");
     }
 }

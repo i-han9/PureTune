@@ -13,6 +13,8 @@ import {
   Copy,
   Trash2,
   FolderOpen,
+  Download,
+  RefreshCw,
 } from 'lucide-react';
 import {
   AccountsState,
@@ -20,7 +22,36 @@ import {
   MusicSource,
   SystemInfoDto,
 } from '../types';
-import { rpc, send } from '../bridge';
+import { onEvent, rpc, send } from '../bridge';
+
+interface UpdateCheckResult {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseNotes?: string;
+  releasePageUrl: string;
+  downloadUrl?: string;
+  assetFileName?: string;
+  assetSizeBytes?: number;
+  canAutoInstall?: boolean;
+}
+
+interface UpdateProgressEvent {
+  phase: 'downloading' | 'extracting' | 'restarting' | 'cancelled' | 'error';
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+  sourceLabel: string;
+  message: string;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${bytes} B`;
+}
 
 export type SettingsTab = 'appearance' | 'playback' | 'system' | 'account';
 
@@ -68,7 +99,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [sysInfo, setSysInfo] = useState<SystemInfoDto | null>(null);
-  const [updateText, setUpdateText] = useState('检查 GitHub 最新版本');
+  const [updateText, setUpdateText] = useState('检查 GitHub 最新版本，支持一键覆盖更新');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [recordingHotkey, setRecordingHotkey] = useState<keyof AppSettingsDto | null>(null);
   const [qrImg, setQrImg] = useState<string>('');
   const [qrStatus, setQrStatus] = useState<string>('');
@@ -85,6 +119,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!open) return;
     rpc<SystemInfoDto>('system.getInfo').then(setSysInfo).catch(() => {});
   }, [open, tab]);
+
+  useEffect(() => {
+    return onEvent<UpdateProgressEvent>('system.updateProgress', (ev) => {
+      if (!ev) return;
+      setUpdateProgress(ev);
+      if (ev.message) setUpdateText(ev.message);
+      if (ev.phase === 'error') {
+        onToast(ev.message || '自动更新失败');
+      } else if (ev.phase === 'cancelled') {
+        onToast('已取消更新下载');
+      } else if (ev.phase === 'restarting') {
+        onToast('更新已就绪，正在自动覆盖并重启...');
+      }
+    });
+  }, [onToast]);
 
   useEffect(() => {
     if (!open && pollTimerRef.current) {
@@ -362,6 +411,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     checked={settings.coverAmbientOnHome}
                     disabled={isNoGlass}
                     onToggle={() => onUpdateSettings({ coverAmbientOnHome: !settings.coverAmbientOnHome })}
+                  />
+
+                  <ToggleRow
+                    label="鼠标悬停自动展开侧边栏"
+                    desc="悬停左侧导航栏 0.2 秒自动浮出，移开后柔和收回（搜索时不收起、不压暗主画面）"
+                    checked={Boolean(settings.hoverExpandSidebar)}
+                    onToggle={() => onUpdateSettings({ hoverExpandSidebar: !settings.hoverExpandSidebar })}
                   />
                 </section>
 
@@ -772,34 +828,119 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <section className="space-y-2.5">
                   <div className="text-[12px] font-semibold text-[var(--text-secondary)]">版本更新与关于</div>
-                  <div className="px-3.5 py-3 rounded-xl bg-[var(--bg-surface)] flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-[13px] font-medium">版本更新（当前 v{version}）</div>
-                      <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">{updateText}</div>
+                  <div className="px-3.5 py-3 rounded-xl bg-[var(--bg-surface)] space-y-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium flex items-center gap-2">
+                          <span>版本更新（当前 v{version}）</span>
+                          {updateInfo?.hasUpdate && (
+                            <span className="px-1.5 py-0.5 rounded-md text-[10.5px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)]">
+                              v{updateInfo.latestVersion}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">{updateText}</div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {updateProgress && (updateProgress.phase === 'downloading' || updateProgress.phase === 'extracting' || updateProgress.phase === 'restarting') ? (
+                          updateProgress.phase === 'downloading' && (
+                            <button
+                              onClick={() => rpc('system.cancelUpdate').catch(() => {})}
+                              className="px-3 py-1.5 rounded-lg text-[12px] bg-[var(--bg-hover)] cursor-pointer"
+                            >
+                              取消下载
+                            </button>
+                          )
+                        ) : (
+                          <>
+                            {updateInfo?.hasUpdate && updateInfo.canAutoInstall && (
+                              <button
+                                onClick={async () => {
+                                  try {
+                                    const res = await rpc<{ ok: boolean; message?: string }>('system.startUpdate', {
+                                      downloadUrl: updateInfo.downloadUrl,
+                                      assetFileName: updateInfo.assetFileName,
+                                      assetSizeBytes: updateInfo.assetSizeBytes || 0,
+                                    });
+                                    if (!res.ok) {
+                                      setUpdateText(res.message || '启动自动更新失败');
+                                      onToast(res.message || '启动自动更新失败');
+                                    }
+                                  } catch (err: any) {
+                                    setUpdateText(`启动更新失败：${err?.message || '未知错误'}`);
+                                  }
+                                }}
+                                className="px-3 py-1.5 rounded-lg text-[12px] font-medium bg-[var(--accent)] text-white flex items-center gap-1.5 cursor-pointer hover:brightness-110 transition"
+                              >
+                                <Download className="w-3.5 h-3.5" /> 一键覆盖更新
+                              </button>
+                            )}
+                            <button
+                              disabled={checkingUpdate}
+                              onClick={async () => {
+                                setCheckingUpdate(true);
+                                setUpdateProgress(null);
+                                setUpdateText('正在检查 GitHub 最新版本...');
+                                try {
+                                  const res = await rpc<UpdateCheckResult>('system.checkUpdate');
+                                  setUpdateInfo(res);
+                                  if (res.hasUpdate) {
+                                    const sizeLabel = res.assetSizeBytes ? ` · ${formatBytes(res.assetSizeBytes)}` : '';
+                                    setUpdateText(`发现新版本 v${res.latestVersion}${sizeLabel}，支持保留全部数据一键覆盖升级`);
+                                    onToast(`发现新版本 v${res.latestVersion}`);
+                                  } else {
+                                    setUpdateText(`当前已是最新（发布页最新 v${res.latestVersion || version}）`);
+                                  }
+                                } catch (err: any) {
+                                  setUpdateText(`检查失败：${err?.message || '网络异常'}`);
+                                } finally {
+                                  setCheckingUpdate(false);
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-lg text-[12px] bg-[var(--bg-hover)] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                              {checkingUpdate ? '检查中...' : '检查更新'}
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
-                    <button
-                      onClick={async () => {
-                        setUpdateText('正在检查 GitHub 最新版本...');
-                        try {
-                          const res = await rpc<{
-                            hasUpdate: boolean;
-                            latestVersion: string;
-                            releasePageUrl: string;
-                          }>('system.checkUpdate');
-                          if (res.hasUpdate) {
-                            setUpdateText(`发现新版本 v${res.latestVersion}`);
-                            onToast(`发现新版本 v${res.latestVersion}`);
-                          } else {
-                            setUpdateText(`当前已是最新（发布页最新 v${res.latestVersion || version}）`);
-                          }
-                        } catch (err: any) {
-                          setUpdateText(`检查失败：${err?.message || '网络异常'}`);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-lg text-[12px] bg-[var(--bg-hover)] cursor-pointer shrink-0"
-                    >
-                      检查更新
-                    </button>
+
+                    {updateProgress && (updateProgress.phase === 'downloading' || updateProgress.phase === 'extracting' || updateProgress.phase === 'restarting') && (
+                      <div className="space-y-1.5 pt-0.5">
+                        <div className="h-1.5 w-full rounded-full bg-[var(--bg-hover)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-150"
+                            style={{ width: `${Math.max(4, Math.min(100, updateProgress.percent || 0))}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] tnum">
+                          <span>
+                            {updateProgress.phase === 'downloading'
+                              ? `${updateProgress.sourceLabel || '下载中'} · ${formatBytes(updateProgress.downloadedBytes)}${updateProgress.totalBytes > 0 ? ` / ${formatBytes(updateProgress.totalBytes)}` : ''}`
+                              : updateProgress.message}
+                          </span>
+                          <span>
+                            {updateProgress.phase === 'downloading' && updateProgress.speedBytesPerSec > 0
+                              ? `${formatBytes(updateProgress.speedBytesPerSec)}/s · ${Math.round(updateProgress.percent)}%`
+                              : `${Math.round(updateProgress.percent)}%`}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {updateInfo?.hasUpdate && (
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)]">
+                        <span>覆盖安装会自动保留登录态、设置与本地曲库</span>
+                        <button
+                          onClick={() => send('system.openExternalUrl', { url: updateInfo.releasePageUrl })}
+                          className="text-[var(--accent)] hover:underline cursor-pointer shrink-0"
+                        >
+                          手动打开发布页
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="p-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-2">
