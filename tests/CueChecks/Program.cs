@@ -31,4 +31,10 @@ Check([Line(9000, 1100), Line(10000)], 10000, 1);
 Check([Line(9000, 1100), Line(10000), Line(10010)], 10000, 1);
 Check([Line(9000, 1100), Line(10000), Line(10000)], 10000, 2);
 Check([Line(9000, 1100), Line(10000), Line(10010)], 10009, 1);
-Console.WriteLine("PASS 13 cue cases, including stale indices and backward seeks");
+var extreme = new LyricLine { Time = Ms(0), HasTimedWords = true,
+    Words = [new LyricWord { Start = TimeSpan.MaxValue - Ms(1), Duration = Ms(2) }] };
+Check([extreme, Line(1000)], 999, 0);
+Check([extreme, Line(1000)], 1000, 1);
+if (LyricCues.Build([new LyricLine { Time = TimeSpan.MinValue }])[0] != TimeSpan.MinValue)
+    throw new Exception("minimum timestamp underflow");
+Console.WriteLine("PASS cue lookup, overflow and backward seek checks");

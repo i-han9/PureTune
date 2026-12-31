@@ -759,6 +759,14 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
             const p = press.current;
             if (p && (p.pointer !== e.pointerId || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 5)) press.current = null;
           }}
+          onPointerUp={e => {
+            const p = press.current;
+            const rect = e.currentTarget.getBoundingClientRect();
+            if (!p || p.row !== i || p.pointer !== e.pointerId ||
+                e.clientX < rect.left || e.clientX >= rect.right ||
+                e.clientY < rect.top || e.clientY >= rect.bottom ||
+                Math.hypot(e.clientX - p.x, e.clientY - p.y) > 5) press.current = null;
+          }}
           onPointerCancel={() => { press.current = null; }}
           onClick={e => {
             const p = press.current;

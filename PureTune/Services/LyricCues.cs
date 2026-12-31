@@ -12,7 +12,7 @@ internal static class LyricCues
         for (int i = 0; i < lines.Count; i++)
         {
             var start = lines[i].Time;
-            cues[i] = start - lead;
+            cues[i] = start < TimeSpan.MinValue + lead ? TimeSpan.MinValue : start - lead;
             if (i == 0) continue;
 
             var previous = lines[i - 1];
@@ -31,7 +31,9 @@ internal static class LyricCues
             if (previous.HasTimedWords && previous.Words.Count > 0)
             {
                 var last = previous.Words[^1];
-                var end = last.Start + last.Duration;
+                if (last.Duration <= TimeSpan.Zero) continue;
+                var end = last.Start > TimeSpan.MaxValue - last.Duration
+                    ? TimeSpan.MaxValue : last.Start + last.Duration;
                 if (end > cues[i]) cues[i] = end < start ? end : start;
             }
         }
