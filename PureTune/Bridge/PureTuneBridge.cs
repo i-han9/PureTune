@@ -97,6 +97,11 @@ public sealed class PureTuneBridge
     private bool _lyricsDirtyWhileHidden;
     private long _lastPositionPushTick;
     private long _lastSmtcTimelineTick;
+    private ReleaseUpdateInfo? _lastUpdateInfo;
+    private CancellationTokenSource? _updateCts;
+    private int _updateRunning;
+    private SessionCheckQueue? _sessionCheckQueue;
+    private DispatcherTimer? _sessionCheckTimer;
     private bool IsUiActivelyVisible => !_disposed && _window.IsVisible && _window.WindowState != WindowState.Minimized;
     private static readonly System.Net.Http.HttpClient CoverHttp = new() { Timeout = TimeSpan.FromSeconds(5) };
 
@@ -159,6 +164,57 @@ public sealed class PureTuneBridge
         _player.ConfigureSpatialAndLoudness(spatialMode, _settings.SpatialOrbitSpeed, _settings.SpatialDepth, _settings.LoudnessNormEnabled, _settings.SpatialClarity);
 
         WirePlayerEvents();
+        StartSessionWatchers();
+    }
+
+    private void StartSessionWatchers()
+    {
+        _sessionCheckQueue = new SessionCheckQueue(RunBackgroundSessionCheckAsync, TimeSpan.FromSeconds(2));
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
+        System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
+
+        _sessionCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(6) };
+        _sessionCheckTimer.Tick += (_, _) => _ = _sessionCheckQueue?.RequestAsync();
+        _sessionCheckTimer.Start();
+    }
+
+    private void OnSystemPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (_disposed || e.Mode != Microsoft.Win32.PowerModes.Resume) return;
+        _ = _dispatcher.BeginInvoke(() => _ = _sessionCheckQueue?.RequestAsync());
+    }
+
+    private void OnNetworkAvailabilityChanged(object? sender, System.Net.NetworkInformation.NetworkAvailabilityEventArgs e)
+    {
+        if (_disposed || !e.IsAvailable) return;
+        _ = _dispatcher.BeginInvoke(() => _ = _sessionCheckQueue?.RequestAsync());
+    }
+
+    private async Task RunBackgroundSessionCheckAsync(CancellationToken ct)
+    {
+        if (_disposed) return;
+        bool changed = false;
+        if (_qq.HasCookie)
+        {
+            try
+            {
+                await _qq.TryRefreshSessionAsync(force: false, ct).ConfigureAwait(false);
+                if (await _qq.LoadProfileAsync(ct).ConfigureAwait(false))
+                    changed = true;
+            }
+            catch { }
+        }
+        if (_netease.CurrentUser.IsLoggedIn)
+        {
+            try
+            {
+                await _netease.RefreshUserProfileAsync(ct).ConfigureAwait(false);
+                changed = true;
+            }
+            catch { }
+        }
+        if (changed && !_disposed)
+            _ = _dispatcher.BeginInvoke(PushLibraryUpdated);
     }
 
     public bool IsPlaying => _isLoadingTrack || _player.IsPlaying;
@@ -408,6 +464,7 @@ public sealed class PureTuneBridge
             SyncTrackLikedFlag(track);
             UpdatePlaybackMetadata(track);
             SaveLastTrackSnapshot(track);
+            if (!_isLoadingTrack) ScheduleQueueSave(track);
             _ = LoadTrackSidecarsAsync(track);
             PushPlayerState();
         };
@@ -467,7 +524,7 @@ public sealed class PureTuneBridge
             _player.StopImmediatelyForSwitch();
             return;
         }
-        if (_player.CurrentTrack == null && _settings.LastTrack != null)
+        if (!_settings.QueueCleared && _player.CurrentTrack == null && _settings.LastTrack != null)
         {
             var restored = ToTrackFromSnapshot(_settings.LastTrack);
             var resumePos = _pendingResumeTrackId == restored.Id && _pendingResumeSec > 2.0
@@ -560,6 +617,11 @@ public sealed class PureTuneBridge
         ++_heartbeatRequest;
         ++_playRequestSeq;
         _disposed = true;
+        try { _updateCts?.Cancel(); } catch { }
+        try { _sessionCheckTimer?.Stop(); } catch { }
+        try { _sessionCheckQueue?.Dispose(); } catch { }
+        try { Microsoft.Win32.SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged; } catch { }
+        try { System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged; } catch { }
         _spectrumTimer?.Stop();
         try
         {
@@ -576,12 +638,12 @@ public sealed class PureTuneBridge
             _settings.IsMuted = _player.IsMuted;
             _settings.LastPlayMode = (int)_globalPlayMode;
             _settings.LastMusicSource = _activeSource == MusicSource.QQ ? "QQ" : "Netease";
-            if (_player.CurrentTrack != null)
+            if (_player.CurrentTrack != null && !_settings.QueueCleared)
             {
                 _settings.LastTrack = SavedTrackSnapshot.FromTrack(_player.CurrentTrack);
                 _settings.LastPositionSeconds = _player.Position.TotalSeconds;
                 lock (_queueWriteGate)
-                    AppSettingsService.SaveLastQueue(_activeSource.ToString(), _player.Queue, _player.CurrentTrack.Id, _player.LikedPlaylistId, _currentQueueSource, _player.CurrentTrack.Source);
+                    AppSettingsService.SaveLastQueue(_activeSource.ToString(), _player.Queue, _player.ActiveQueueIndex, _player.LikedPlaylistId, _currentQueueSource);
             }
             AppSettingsService.Save(_settings);
         }
@@ -727,10 +789,12 @@ public sealed class PureTuneBridge
                 "player.setPlayMode" => SetPlayMode(GetInt(p, "mode")),
                 "player.startHeartbeat" => await StartHeartbeatRpcAsync(GetLong(p, "likedPlaylistId")),
                 "player.insertNext" => InsertNextRpc(p),
+                "player.reorderQueue" => ReorderQueueRpc(GetInt(p, "from", -1), GetInt(p, "to", -1)),
+                "player.removeFromQueue" => await RemoveFromQueueRpcAsync(p),
+                "player.clearQueue" => ClearQueueRpc(),
                 "lyrics.setOpen" => DoOnUi(() => { _lyricsOverlayOpen = GetBool(p, "open"); SyncLyricsSurfaceBackdrop(); SyncForegroundLyricsCadence(); SyncSpectrumTimer(); return true; }),
                 "player.setQuality" => await SetQualityRpcAsync(GetInt(p, "quality")),
                 "player.toggleLike" => await ToggleLikeRpcAsync(p),
-                "player.editQueue" => await EditQueueAsync(p),
                 "player.getQueue" => _player.Queue.Select(SerializeTrack).ToList(),
                 "player.getLyrics" => SerializeLyrics(_currentLyrics),
 
@@ -752,6 +816,8 @@ public sealed class PureTuneBridge
                 "system.setStartup" => SetStartupRpc(GetBool(p, "enabled"), GetBool(p, "silent")),
                 "system.setSleepTimer" => DoOnUi(() => SetSleepChoice(GetInt(p, "choice"))),
                 "system.checkUpdate" => await CheckUpdateRpcAsync(),
+                "system.startUpdate" => StartUpdateRpc(p),
+                "system.cancelUpdate" => CancelUpdateRpc(),
                 "system.openExternalUrl" => OpenExternalUrlRpc(GetStr(p, "url")),
                 _ => throw new InvalidOperationException($"Unknown RPC method: {method}")
             };
@@ -808,13 +874,14 @@ public sealed class PureTuneBridge
         await Task.WhenAll(neTask, qqTask);
         await RefreshCollectedAlbumsAsync();
 
-        // 恢复上次退出时的完整播放队列与进度秒数（不自动出声）
-        if (_player.CurrentTrack == null && _settings.LastTrack != null)
+        // 恢复上次退出时的完整播放队列与进度秒数（不自动出声）；若用户主动清空过队列则保持为空
+        if (!_settings.QueueCleared && _player.CurrentTrack == null && _settings.LastTrack != null)
         {
             var snap = ToTrackFromSnapshot(_settings.LastTrack);
             SyncTrackLikedFlag(snap);
-            var (_, savedQueue, likedId, savedQueueTitle) = AppSettingsService.LoadLastQueue();
-            var matched = savedQueue.FirstOrDefault(t => SameTrack(t, snap));
+            var (_, savedQueue, likedId, savedQueueTitle, index) = AppSettingsService.LoadLastQueue();
+            var matched = (uint)index < (uint)savedQueue.Count && SameTrack(savedQueue[index], snap)
+                ? savedQueue[index] : savedQueue.FirstOrDefault(t => SameTrack(t, snap));
             if (savedQueue.Count > 0 && matched != null)
             {
                 IndexTracks(savedQueue);
@@ -1254,20 +1321,56 @@ public sealed class PureTuneBridge
         return BuildPlaylistPayload(source, id, extId, extKind, fallbackName, fallbackCreator, tracks);
     }
 
+    private async Task<long> ResolveRealQqSongIdAsync(long trackId, string trackExtId, bool isSynthetic = false)
+    {
+        if ((isSynthetic || trackId == 0) && !string.IsNullOrWhiteSpace(trackExtId))
+        {
+            long resolved = await _qq.ResolveSongIdAsync(trackExtId);
+            if (resolved > 0) return resolved;
+        }
+
+        return Math.Abs(trackId);
+    }
+
+    private static long ResolveRealQqTid(long playlistId, string playlistExtId, int dirId)
+    {
+        if (dirId == 201) return 0;
+        if (long.TryParse(playlistExtId, out var parsedTid) && parsedTid > 0)
+            return parsedTid;
+        return Math.Abs(playlistId);
+    }
+
     private async Task<object> AddTrackToPlaylistAsync(JsonObject p)
     {
         var source = string.Equals(GetStr(p, "source"), "QQ", StringComparison.OrdinalIgnoreCase) ? MusicSource.QQ : MusicSource.Netease;
         long playlistId = GetLong(p, "playlistId");
+        string playlistExtId = GetStr(p, "externalId");
         int dirId = GetInt(p, "externalKind");
         long trackId = GetLong(p, "trackId");
+        string trackExtId = GetStr(p, "trackExternalId");
+        bool trackIsSynthetic = GetBool(p, "trackIsSynthetic");
         if (source == MusicSource.QQ)
         {
-            bool ok = await _qq.AddTrackToPlaylistAsync(dirId, playlistId, trackId);
-            if (ok) _playlistTrackCache.Remove(MakePlaylistCacheKey(MusicSource.QQ, playlistId, "", dirId));
+            long realTid = ResolveRealQqTid(playlistId, playlistExtId, dirId);
+            long realSongId = await ResolveRealQqSongIdAsync(trackId, trackExtId, trackIsSynthetic);
+            bool ok = await _qq.AddTrackToPlaylistAsync(dirId, realTid, realSongId);
+            if (ok)
+            {
+                foreach (var k in _playlistTrackCache.Keys.Where(k => k.StartsWith("qq_", StringComparison.OrdinalIgnoreCase)).ToList())
+                    _playlistTrackCache.Remove(k);
+                LocalCacheService.InvalidatePlaylistTracks(MakePlaylistCacheKey(MusicSource.QQ, playlistId, playlistExtId, dirId));
+                if (dirId == 201 && !string.IsNullOrWhiteSpace(trackExtId))
+                    _qqLikedKeys.Add($"QQ:{trackId}:{trackExtId}");
+            }
             return new { ok, alreadyExists = false };
         }
         var (added, exists) = await _netease.AddTrackToPlaylistAsync(playlistId, trackId);
-        if (added) _playlistTrackCache.Remove(MakePlaylistCacheKey(MusicSource.Netease, playlistId, "", 0));
+        if (added)
+        {
+            string nKey = MakePlaylistCacheKey(MusicSource.Netease, playlistId, "", 0);
+            _playlistTrackCache.Remove(nKey);
+            LocalCacheService.InvalidatePlaylistTracks(nKey);
+        }
         return new { ok = added, alreadyExists = exists };
     }
 
@@ -1275,21 +1378,37 @@ public sealed class PureTuneBridge
     {
         var source = string.Equals(GetStr(p, "source"), "QQ", StringComparison.OrdinalIgnoreCase) ? MusicSource.QQ : MusicSource.Netease;
         long playlistId = GetLong(p, "playlistId");
+        string playlistExtId = GetStr(p, "externalId");
         int dirId = GetInt(p, "externalKind");
         long trackId = GetLong(p, "trackId");
-        bool ok = source == MusicSource.QQ
-            ? await _qq.RemoveTrackFromPlaylistAsync(dirId, playlistId, trackId)
-            : await _netease.RemoveTrackFromPlaylistAsync(playlistId, trackId);
+        string trackExtId = GetStr(p, "trackExternalId");
+        bool trackIsSynthetic = GetBool(p, "trackIsSynthetic");
+        bool ok;
+        if (source == MusicSource.QQ)
+        {
+            long realTid = ResolveRealQqTid(playlistId, playlistExtId, dirId);
+            long realSongId = await ResolveRealQqSongIdAsync(trackId, trackExtId, trackIsSynthetic);
+            ok = await _qq.RemoveTrackFromPlaylistAsync(dirId, realTid, realSongId);
+            if (ok && dirId == 201 && !string.IsNullOrWhiteSpace(trackExtId))
+                _qqLikedKeys.Remove($"QQ:{trackId}:{trackExtId}");
+        }
+        else
+        {
+            ok = await _netease.RemoveTrackFromPlaylistAsync(playlistId, trackId);
+        }
         if (ok)
         {
             if (source == MusicSource.QQ)
             {
                 foreach (var k in _playlistTrackCache.Keys.Where(k => k.StartsWith("qq_", StringComparison.OrdinalIgnoreCase)).ToList())
                     _playlistTrackCache.Remove(k);
+                LocalCacheService.InvalidatePlaylistTracks(MakePlaylistCacheKey(MusicSource.QQ, playlistId, playlistExtId, dirId));
             }
             else
             {
-                _playlistTrackCache.Remove(MakePlaylistCacheKey(MusicSource.Netease, playlistId, "", 0));
+                string nKey = MakePlaylistCacheKey(MusicSource.Netease, playlistId, "", 0);
+                _playlistTrackCache.Remove(nKey);
+                LocalCacheService.InvalidatePlaylistTracks(nKey);
             }
         }
         return new { ok };
@@ -1839,8 +1958,6 @@ public sealed class PureTuneBridge
             PushPlayerState();
             UpdatePlaybackMetadata(track);
             FlushPreviousScrobble(track);
-            SaveLastTrackSnapshot(track);
-            ScheduleQueueSave(track);
             _ = LoadTrackSidecarsAsync(track);
 
             var target = TargetQuality(track.Source);
@@ -1860,6 +1977,11 @@ public sealed class PureTuneBridge
                 PushToast($"播放失败：{track.Name}", "error");
                 return;
             }
+            // TrackChanged 早于开流完成。只有确实接入后才撤销主动清空标记。
+            _settings.QueueCleared = false;
+            _isLoadingTrack = false;
+            SaveLastTrackSnapshot(track);
+            ScheduleQueueSave(track);
             _hasLoadedAudio = true;
             _pendingResumeSec = 0;
             _pendingResumeTrackId = 0;
@@ -1968,8 +2090,18 @@ public sealed class PureTuneBridge
         var res = await _netease.GetSongUrlDetailedAsync(playId, target);
         if (string.IsNullOrEmpty(res.Url))
             res = await _netease.RefreshSongUrlDetailedAsync(playId, target);
-        return (res.Url, false, res.FailureReason == NeteaseApiClient.SongUrlFailureReason.None
-            ? null : res.FailureReason.ToString(), AudioQualityExtensions.FromApiLevel(res.Level));
+        string? errMsg = res.FailureReason switch
+        {
+            NeteaseApiClient.SongUrlFailureReason.None => null,
+            NeteaseApiClient.SongUrlFailureReason.VipRequired => res.PreviewSeconds is int secs
+                ? $"《{track.Name}》仅可试听 {secs} 秒，未获得完整播放权限"
+                : $"《{track.Name}》仅提供试听，未获得完整播放权限",
+            NeteaseApiClient.SongUrlFailureReason.CopyrightOrUnavailable => $"网易云音乐未返回《{track.Name}》的可播放地址，具体原因未确认",
+            NeteaseApiClient.SongUrlFailureReason.RateLimitedOrRisk => "网易云接口触发限流或安全风控，请稍后再试",
+            NeteaseApiClient.SongUrlFailureReason.NetworkOrPolicyError => $"《{track.Name}》音频服务或网络连接异常，请稍后重试",
+            _ => $"《{track.Name}》暂无可用播放地址"
+        };
+        return (res.Url, false, errMsg, AudioQualityExtensions.FromApiLevel(res.Level));
     }
 
     private void PushLyricsPayload(TrackItem track)
@@ -2018,12 +2150,7 @@ public sealed class PureTuneBridge
             var lyricTask = Task.Run(async () =>
             {
                 if (track.Source == MusicSource.Local)
-                {
-                    string lrcPath = Path.ChangeExtension(track.ExternalId, ".lrc");
-                    if (File.Exists(lrcPath))
-                        return LrcParser.Parse(await File.ReadAllTextAsync(lrcPath), null);
-                    return new List<LyricLine>();
-                }
+                    return LocalMusicService.TryLoadLocalLyrics(track.ExternalId, track.DurationMs);
                 if (track.Source == MusicSource.QQ)
                     return await _qq.GetLyricsAsync(track.ExternalId, track.Id);
                 return await _netease.GetLyricsAsync(track.CloudSongId > 0 ? track.CloudSongId : track.Id);
@@ -2076,7 +2203,7 @@ public sealed class PureTuneBridge
             byte[]? bytes = null;
             if (track.Source == MusicSource.Local)
             {
-                bytes = LocalMusicMetadataReader.TryRead(track.ExternalId)?.Picture;
+                bytes = LocalMusicMetadataReader.TryReadCover(track.ExternalId)?.Bytes;
             }
             else
             {
@@ -2144,7 +2271,7 @@ public sealed class PureTuneBridge
             byte[]? bytes = null;
             if (track.Source == MusicSource.Local)
             {
-                bytes = LocalMusicMetadataReader.TryRead(track.ExternalId)?.Picture;
+                bytes = LocalMusicMetadataReader.TryReadCover(track.ExternalId)?.Bytes;
             }
             else
             {
@@ -2278,69 +2405,118 @@ public sealed class PureTuneBridge
         return new { mode };
     }
 
-    private void ResetEmptyQueue()
-    {
-        Interlocked.Increment(ref _queueWriteVersion);
-        Interlocked.Increment(ref _playRequestSeq);
-        Interlocked.Increment(ref _sidecarVersion);
-        ++_heartbeatRequest;
-        ++_qualityRequest;
-        _heartbeatQueue = _preHeartbeatQueue = null;
-        _preHeartbeatLikedId = 0;
-        _preHeartbeatQueueSource = _currentQueueSource = string.Empty;
-        _isLoadingTrack = _hasLoadedAudio = false;
-        _pendingResumeSec = _pendingResumeTrackId = 0;
-        _nextQuality = null;
-        _player.ClearQueue();
-        _player.Mode = _globalPlayMode;
-        _sidecarKey = null;
-        _currentLyrics = [];
-        _currentChorus = null;
-        _activeLyricIndex = -1;
-        _currentCoverImage = null;
-        _lastSavedTrackKey = string.Empty;
-        _settings.LastTrack = null;
-        _settings.LastPositionSeconds = 0;
-        _taskbarPreview?.ClearTrack();
-        _smtc?.ClearMetadata();
-        _desktopLyrics?.SetTrackFallback(new TrackItem(), false, false);
-        PostEvent("player.lyrics", new { lines = Array.Empty<object>() });
-        PushPosition(TimeSpan.Zero, TimeSpan.Zero, immediate: true);
-        PushPlayerState();
-        AppSettingsService.SaveAsync(_settings);
-        try { lock (_queueWriteGate) AppSettingsService.ClearLastQueue(); }
-        catch (Exception) { PushToast("待播清单已清空，但本地队列文件未能删除。", "error"); }
-    }
-
-    private async Task<object> EditQueueAsync(JsonObject p)
-    {
-        string action = GetStr(p, "action");
-        int from = GetInt(p, "from", -1), to = GetInt(p, "to", -1);
-        bool Matches(int index, string key) => (uint)index < _player.Queue.Count &&
-            SameTrack(_player.Queue[index], DeserializeTrack(p[key]?.AsObject()));
-        if (action == "clear" && GetInt(p, "count", -1) == _player.Queue.Count && Matches(0, "track"))
-            ResetEmptyQueue();
-        else if (action == "move" && Matches(from, "track") && Matches(to, "target"))
-            _player.MoveQueuedTrack(from, to);
-        else if (action == "remove" && Matches(from, "track"))
-        {
-            var removed = _player.RemoveFromQueue(_player.Queue[from]);
-            if (_player.Queue.Count == 0) ResetEmptyQueue();
-            else if (removed.NextToPlay is { } next) await PlayResolvedTrackAsync(next, null);
-        }
-        else PushToast("待播清单已变化，请重新操作。");
-        if (_player.CurrentTrack is { } active) ScheduleQueueSave(active);
-        return _player.Queue.Select(SerializeTrack).ToList();
-    }
-
     private object InsertNextRpc(JsonObject p)
     {
         var track = DeserializeTrack(p["track"]?.AsObject());
         if (track == null) return new { ok = false };
         bool ok = _player.InsertNext(track);
-        if (ok && _player.CurrentTrack is { } current) ScheduleQueueSave(current);
-        if (ok) PushToast($"已添加到下一首播放：{track.Name}", "info");
+        if (ok && _player.CurrentTrack is { } active)
+        {
+            ScheduleQueueSave(active);
+            PushToast($"已添加到下一首播放：{track.Name}", "info");
+        }
         return new { ok };
+    }
+
+    private object ReorderQueueRpc(int from, int to)
+    {
+        bool ok = _player.MoveQueuedTrack(from, to);
+        if (ok && _player.CurrentTrack is { } active)
+            ScheduleQueueSave(active);
+        return new { ok, queue = _player.Queue.Select(SerializeTrack).ToList() };
+    }
+
+    private async Task<object> RemoveFromQueueRpcAsync(JsonObject p)
+    {
+        var track = DeserializeTrack(p["track"]?.AsObject());
+        if (track == null) return new { ok = false, queue = _player.Queue.Select(SerializeTrack).ToList() };
+        var (removed, wasCurrent, nextToPlay) = _player.RemoveFromQueue(track);
+        if (!removed) return new { ok = false, queue = _player.Queue.Select(SerializeTrack).ToList() };
+
+        if (_player.Queue.Count == 0)
+        {
+            ResetEmptyQueueState();
+        }
+        else if (wasCurrent && nextToPlay != null)
+        {
+            // 先同步写入替补曲，再允许队列落盘。即使下一首取链失败也不能恢复被移除的曲目。
+            if (!_settings.QueueCleared)
+            {
+                _settings.LastPositionSeconds = 0;
+                _settings.LastTrack = SavedTrackSnapshot.FromTrack(nextToPlay);
+                _lastSavedTrackKey = MakeTrackKey(nextToPlay);
+                if (AppSettingsService.Save(_settings)) ScheduleQueueSave(nextToPlay);
+                else PushToast("队列修改未能保存，请检查磁盘空间。", "warn");
+            }
+            await PlayResolvedTrackAsync(nextToPlay, null, queueSource: _currentQueueSource);
+        }
+        else if (_player.CurrentTrack is { } active)
+        {
+            ScheduleQueueSave(active);
+        }
+        return new { ok = true, queue = _player.Queue.Select(SerializeTrack).ToList() };
+    }
+
+    private object ClearQueueRpc()
+    {
+        ResetEmptyQueueState();
+        PushToast("已清空当前播放队列", "info");
+        return new { ok = true, queue = Array.Empty<object>() };
+    }
+
+    private void ResetEmptyQueueState()
+    {
+        ++_playRequestSeq;
+        ++_heartbeatRequest;
+        Interlocked.Increment(ref _sidecarVersion);
+        _preHeartbeatQueue = null;
+        _preHeartbeatLikedId = 0;
+        _preHeartbeatQueueSource = string.Empty;
+        _heartbeatQueue = null;
+        _currentQueueSource = string.Empty;
+        _currentLyrics = [];
+        _activeLyricIndex = -1;
+        _currentChorus = null;
+        _currentCoverImage = null;
+        _sidecarKey = null;
+        _publishedTrack = null;
+        _hasLoadedAudio = false;
+        _pendingResumeSec = 0;
+        _pendingResumeTrackId = 0;
+        _lastSavedTrackKey = string.Empty;
+
+        _isLoadingTrack = false;
+        _player.ClearQueue();
+
+        _settings.QueueCleared = true;
+        _settings.LastTrack = null;
+        _settings.LastPositionSeconds = 0;
+        Interlocked.Increment(ref _queueWriteVersion);
+        // 同步保存会排空旧设置任务。标记未能写入时不能先删除队列。
+        if (AppSettingsService.Save(_settings))
+        {
+            lock (_queueWriteGate) AppSettingsService.ClearLastQueue();
+        }
+        else PushToast("清空状态未能保存，请检查磁盘空间。", "warn");
+
+        _window.Title = "PureTune";
+        _trayIcon?.UpdateTooltip("PureTune");
+        _smtc?.UpdatePlaybackState(false);
+        _smtc?.UpdateMetadata("PureTune", string.Empty, string.Empty);
+        _desktopLyrics?.SetPlayState(false);
+        _desktopLyrics?.SetTrackFallback(null, false, false);
+        PushPlayerState();
+        PostEvent("player.lyrics", new
+        {
+            trackKey = string.Empty,
+            lines = Array.Empty<object>(),
+            chorus = (object?)null,
+            editorialColor = _currentEditorialColor,
+            deepBaseColor = _currentDeepBaseColor,
+            primaryColor = _currentPrimaryColor,
+            secondaryColor = _currentSecondaryColor,
+            accentColor = _currentAccentColor
+        });
     }
 
     private async Task<object> SetQualityRpcAsync(int qVal)
@@ -2359,13 +2535,18 @@ public sealed class PureTuneBridge
         bool ok;
         if (track.Source == MusicSource.QQ)
         {
-            ok = await _qq.SetSongLikedAsync(track.Id, 0, targetLike);
+            long realSongId = await ResolveRealQqSongIdAsync(track.Id, track.ExternalId, track.IsSyntheticQqId);
+            ok = await _qq.SetSongLikedAsync(realSongId, 0, targetLike);
             if (ok)
             {
                 if (targetLike) _qqLikedKeys.Add(MakeTrackKey(track));
                 else _qqLikedKeys.Remove(MakeTrackKey(track));
                 foreach (var k in _playlistTrackCache.Keys.Where(k => k.EndsWith("_201", StringComparison.OrdinalIgnoreCase)).ToList())
+                {
                     _playlistTrackCache.Remove(k);
+                    LocalCacheService.InvalidatePlaylistTracks(k);
+                }
+                LocalCacheService.InvalidatePlaylistTracks(MakePlaylistCacheKey(MusicSource.QQ, -1, "liked", 201));
             }
         }
         else
@@ -2455,6 +2636,7 @@ public sealed class PureTuneBridge
         if (p["glassOpacity"] != null) _settings.GlassOpacity = Math.Clamp(GetDouble(p, "glassOpacity"), 0.2, 1.0);
         if (p["crystalGlassMode"] != null) _settings.CrystalGlassMode = GetBool(p, "crystalGlassMode");
         if (p["coverAmbientOnHome"] != null) _settings.CoverAmbientOnHome = GetBool(p, "coverAmbientOnHome");
+        if (p["hoverExpandSidebar"] != null) _settings.HoverExpandSidebar = GetBool(p, "hoverExpandSidebar");
         if (p["lyricsBackgroundStyle"] != null)
         {
             _settings.LyricsBackgroundStyle = GetStr(p, "lyricsBackgroundStyle");
@@ -2657,9 +2839,18 @@ public sealed class PureTuneBridge
         var dlg = new OpenFolderDialog { Title = "选择临时音频缓冲目录" };
         if (dlg.ShowDialog(_window) == true && !string.IsNullOrWhiteSpace(dlg.FolderName))
         {
+            string prevDir = AppSettingsService.ActiveAudioTempCacheDir;
             _settings.CustomTempCacheDir = dlg.FolderName;
             AppSettingsService.SetActiveAudioTempCacheDir(dlg.FolderName);
             AppSettingsService.SaveAsync(_settings);
+            if (!string.Equals(prevDir, AppSettingsService.ActiveAudioTempCacheDir, StringComparison.OrdinalIgnoreCase))
+            {
+                _ = Task.Run(() =>
+                {
+                    StreamTempStore.Inspect(prevDir, MusicSource.Netease, DateTime.MaxValue);
+                    StreamTempStore.Inspect(prevDir, MusicSource.QQ, DateTime.MaxValue);
+                });
+            }
             PushToast("已更新临时缓冲目录", "info");
         }
         return BuildSystemInfoDto();
@@ -2684,13 +2875,133 @@ public sealed class PureTuneBridge
     private async Task<object> CheckUpdateRpcAsync()
     {
         var info = await AppUpdateService.CheckLatestReleaseAsync();
+        _lastUpdateInfo = info;
         return new
         {
             hasUpdate = info.HasUpdate,
             currentVersion = info.CurrentVersion,
             latestVersion = info.LatestVersion,
-            releasePageUrl = info.ReleasePageUrl
+            releaseNotes = info.ReleaseNotes,
+            releasePageUrl = info.ReleasePageUrl,
+            downloadUrl = info.DownloadUrl ?? string.Empty,
+            assetFileName = info.AssetFileName ?? string.Empty,
+            assetSizeBytes = info.AssetSizeBytes,
+            canAutoInstall = !string.IsNullOrWhiteSpace(info.DownloadUrl)
         };
+    }
+
+    private object StartUpdateRpc(JsonObject p)
+    {
+        if (Interlocked.CompareExchange(ref _updateRunning, 1, 0) != 0)
+            return new { ok = false, message = "更新任务正在进行中" };
+
+        string downloadUrl = GetStr(p, "downloadUrl");
+        string assetFileName = GetStr(p, "assetFileName");
+        long assetSizeBytes = GetLong(p, "assetSizeBytes");
+        if (string.IsNullOrWhiteSpace(downloadUrl) && _lastUpdateInfo is { DownloadUrl: not null } cached)
+        {
+            downloadUrl = cached.DownloadUrl;
+            assetFileName = cached.AssetFileName ?? string.Empty;
+            assetSizeBytes = cached.AssetSizeBytes;
+        }
+
+        if (string.IsNullOrWhiteSpace(downloadUrl))
+        {
+            Volatile.Write(ref _updateRunning, 0);
+            return new { ok = false, message = "当前 Release 未提供可自动下载的安装包" };
+        }
+
+        _updateCts?.Cancel();
+        _updateCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _updateCts = cts;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                PostUpdateProgress("downloading", 0, 0, assetSizeBytes, 0, "正在连接更新镜像...", "正在准备下载更新包...");
+                var progress = new Progress<UpdateDownloadProgress>(pr =>
+                {
+                    if (_disposed) return;
+                    double pct = pr.TotalBytes > 0
+                        ? Math.Clamp(pr.DownloadedBytes * 100.0 / pr.TotalBytes, 0, 100)
+                        : 0;
+                    PostUpdateProgress(
+                        "downloading",
+                        pct,
+                        pr.DownloadedBytes,
+                        pr.TotalBytes,
+                        pr.SpeedBytesPerSec,
+                        pr.SourceLabel,
+                        $"正在下载（{pr.SourceLabel}）");
+                });
+
+                string downloadedPath = await AppUpdateService.DownloadAssetAsync(
+                    downloadUrl,
+                    assetFileName,
+                    progress,
+                    assetSizeBytes,
+                    cts.Token).ConfigureAwait(false);
+
+                cts.Token.ThrowIfCancellationRequested();
+                PostUpdateProgress("extracting", 100, assetSizeBytes, assetSizeBytes, 0, "校验与解压", "下载完成，正在解压并准备覆盖安装...");
+
+                bool armed = AppUpdateService.LaunchSelfReplaceAndRestart(downloadedPath, out string? launchError);
+                if (!armed)
+                {
+                    PostUpdateProgress("error", 0, 0, 0, 0, string.Empty, launchError ?? "启动覆盖更新失败");
+                    return;
+                }
+
+                PostUpdateProgress("restarting", 100, assetSizeBytes, assetSizeBytes, 0, "即将重启", "更新包已就绪，正在退出并自动覆盖重启...");
+                await Task.Delay(450).ConfigureAwait(false);
+                if (!_disposed)
+                    _ = _dispatcher.BeginInvoke(_window.ExitApplication);
+            }
+            catch (OperationCanceledException)
+            {
+                PostUpdateProgress("cancelled", 0, 0, 0, 0, string.Empty, "已取消下载更新");
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLogger.Warn("Update", $"Auto update failed: {ex.Message}");
+                PostUpdateProgress("error", 0, 0, 0, 0, string.Empty, $"更新失败：{ex.Message}");
+            }
+            finally
+            {
+                Volatile.Write(ref _updateRunning, 0);
+            }
+        });
+
+        return new { ok = true, started = true };
+    }
+
+    private object CancelUpdateRpc()
+    {
+        try { _updateCts?.Cancel(); } catch { }
+        return new { ok = true };
+    }
+
+    private void PostUpdateProgress(
+        string phase,
+        double percent,
+        long downloadedBytes,
+        long totalBytes,
+        double speedBytesPerSec,
+        string sourceLabel,
+        string message)
+    {
+        PostEvent("system.updateProgress", new
+        {
+            phase,
+            percent,
+            downloadedBytes,
+            totalBytes,
+            speedBytesPerSec,
+            sourceLabel,
+            message
+        });
     }
 
     private static object OpenExternalUrlRpc(string url)
@@ -2783,6 +3094,7 @@ public sealed class PureTuneBridge
         glassOpacity = _settings.GlassOpacity,
         crystalGlassMode = _settings.CrystalGlassMode,
         coverAmbientOnHome = _settings.CoverAmbientOnHome,
+        hoverExpandSidebar = _settings.HoverExpandSidebar,
         lyricsBackgroundStyle = _settings.LyricsBackgroundStyle,
         enableLyricBlur = _settings.EnableLyricBlur,
         enableCoverRhythm = _settings.EnableCoverRhythm,
@@ -2868,6 +3180,7 @@ public sealed class PureTuneBridge
         return new
         {
             id = t.Id,
+            isSyntheticQqId = t.IsSyntheticQqId,
             cloudSongId = t.CloudSongId,
             source = t.Source.ToString(),
             externalId = t.ExternalId,
@@ -2903,6 +3216,7 @@ public sealed class PureTuneBridge
         return new TrackItem
         {
             Id = GetLong(o, "id"),
+            IsSyntheticQqId = GetBool(o, "isSyntheticQqId"),
             CloudSongId = GetLong(o, "cloudSongId"),
             Source = source,
             ExternalId = GetStr(o, "externalId"),
@@ -3008,7 +3322,8 @@ public sealed class PureTuneBridge
     private void ScheduleQueueSave(TrackItem active)
     {
         long version = Interlocked.Increment(ref _queueWriteVersion);
-        var tracks = AppSettingsService.CaptureQueue(_player.Queue, active.Id, active.Source);
+        if (_settings.QueueCleared) return;
+        var (tracks, index) = AppSettingsService.CaptureQueue(_player.Queue, _player.ActiveQueueIndex);
         long origin = _player.LikedPlaylistId;
         string title = _currentQueueSource;
         _ = Task.Run(async () =>
@@ -3017,13 +3332,14 @@ public sealed class PureTuneBridge
             lock (_queueWriteGate)
             {
                 if (_disposed || version != Interlocked.Read(ref _queueWriteVersion)) return;
-                AppSettingsService.SaveLastQueue(active.Source.ToString(), tracks, active.Id, origin, title, active.Source);
+                AppSettingsService.SaveLastQueue(active.Source.ToString(), tracks, index, origin, title);
             }
         });
     }
 
     private void SaveLastTrackSnapshot(TrackItem track)
     {
+        if (_settings.QueueCleared || _isLoadingTrack) return;
         string key = MakeTrackKey(track);
         if (key == _lastSavedTrackKey) return;
         _lastSavedTrackKey = key;
@@ -3031,26 +3347,41 @@ public sealed class PureTuneBridge
         AppSettingsService.SaveAsync(_settings);
     }
 
-    private static TrackItem ToTrackFromSnapshot(SavedTrackSnapshot s) => new()
+    private static TrackItem ToTrackFromSnapshot(SavedTrackSnapshot s)
     {
-        Id = s.Id,
-        CloudSongId = s.CloudSongId,
-        Source = s.Source,
-        ExternalId = s.ExternalId,
-        MediaMid = s.MediaMid,
-        Name = s.Name,
-        Artists = s.Artists,
-        PrimaryArtistId = s.PrimaryArtistId,
-        PrimaryArtistName = s.PrimaryArtistName,
-        ExternalArtistId = s.ExternalArtistId,
-        ExternalAlbumId = s.ExternalAlbumId,
-        AlbumId = s.AlbumId,
-        Album = s.Album,
-        CoverUrl = s.CoverUrl,
-        DurationMs = s.DurationMs,
-        Fee = s.Fee,
-        IsLiked = s.IsLiked
-    };
+        string coverUrl = s.CoverUrl;
+        if (s.Source == MusicSource.Local && !string.IsNullOrWhiteSpace(s.ExternalId) && File.Exists(s.ExternalId))
+        {
+            // 将旧快照里的空封面或 SHA256 键升级为直接指向本地音频路径
+            if (string.IsNullOrWhiteSpace(coverUrl) ||
+                (coverUrl.StartsWith("embedded:", StringComparison.Ordinal) && !File.Exists(coverUrl[9..])))
+            {
+                if (LocalMusicMetadataReader.HasAnyCover(s.ExternalId))
+                    coverUrl = $"embedded:{s.ExternalId}";
+            }
+        }
+        return new()
+        {
+            Id = s.Id,
+            IsSyntheticQqId = s.IsSyntheticQqId,
+            CloudSongId = s.CloudSongId,
+            Source = s.Source,
+            ExternalId = s.ExternalId,
+            MediaMid = s.MediaMid,
+            Name = s.Name,
+            Artists = s.Artists,
+            PrimaryArtistId = s.PrimaryArtistId,
+            PrimaryArtistName = s.PrimaryArtistName,
+            ExternalArtistId = s.ExternalArtistId,
+            ExternalAlbumId = s.ExternalAlbumId,
+            AlbumId = s.AlbumId,
+            Album = s.Album,
+            CoverUrl = coverUrl,
+            DurationMs = s.DurationMs,
+            Fee = s.Fee,
+            IsLiked = s.IsLiked
+        };
+    }
 
     private static string NormalizeCoverUrl(string? raw)
     {

@@ -43,7 +43,7 @@ public class DeviceAudioProfile
 
 public class AppSettings
 {
-    public const string CurrentAppVersion = "1.4.0";
+    public const string CurrentAppVersion = "1.4.1";
 
     public string LastSeenVersion { get; set; } = string.Empty;
     // RosePaper (默认绯红浅白), Porcelain, WarmSand, Carbon, PureBlack, Dynamic
@@ -62,6 +62,7 @@ public class AppSettings
     public bool CoverAmbientOnHome { get; set; } = true;
     public bool EnableAmbientMotion { get; set; } = true;
     public bool IsSidebarCollapsed { get; set; } = false;
+    public bool HoverExpandSidebar { get; set; } = false;
     public bool EnableCoverRhythm { get; set; } = true;
     public bool EnableLyricsVisualizer { get; set; } = true;
     public bool EnableLyricBlur { get; set; } = true;
@@ -84,7 +85,7 @@ public class AppSettings
     public double Volume { get; set; } = 0.75;
     public bool IsMuted { get; set; } = false;
     public SavedTrackSnapshot? LastTrack { get; set; }
-    // 区分用户主动清空和旧版本尚未保存队列，避免重启从最近播放重新填充。
+    // 区分用户主动清空和旧版本尚未保存队列，避免重启后重新填充
     public bool QueueCleared { get; set; }
     public double LastPositionSeconds { get; set; } = 0;
     public int LastPlayMode { get; set; } = 0;
@@ -230,6 +231,7 @@ public class SavedQueueSnapshot
     public long LikedPlaylistId { get; set; }
     public string SourceName { get; set; } = string.Empty;
     public string QueueTitle { get; set; } = string.Empty;
+    public int ActiveIndex { get; set; } = -1;
     public List<SavedTrackSnapshot> Tracks { get; set; } = [];
 }
 
@@ -246,7 +248,7 @@ public static class AppSettingsService
     private static volatile string _activeAudioTempCacheDir =
         Path.Combine(Path.GetTempPath(), "CloudLitePlayer");
 
-    /// <summary>当前生效的临时音频缓冲目录（始终保证可写；退出软件时自动清空全部 stream_* 临时文件）。</summary>
+    /// <summary>当前生效的临时音频缓冲根目录。两个平台各用独立子目录。</summary>
     public static string ActiveAudioTempCacheDir => _activeAudioTempCacheDir;
 
     public static string SetActiveAudioTempCacheDir(string? customDir)
@@ -268,10 +270,10 @@ public static class AppSettingsService
     }
 
     /// <summary>
-    /// 清理临时音频缓冲目录中的 stream_* 临时文件（同时扫默认目录与自定义目录）。
-    /// 正在播放中被锁定的文件安全跳过，绝不抛出异常或中断播放。
+    /// 清理各平台专属子目录中符合临时文件命名规则的缓冲（同时扫默认目录与自定义目录）。
+    /// 绝不触碰自定义根目录中的用户自有文件；正在播放中被锁定的文件安全跳过。
     /// </summary>
-    public static int CleanupAllStreamTempFiles(string? customDir = null)
+    public static int CleanupAllStreamTempFiles(string? customDir = null, IReadOnlySet<string>? protectedPaths = null)
     {
         int removed = 0;
         var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { DefaultAudioTempCacheDir };
@@ -284,20 +286,8 @@ public static class AppSettingsService
 
         foreach (var dir in dirs)
         {
-            try
-            {
-                if (!Directory.Exists(dir)) continue;
-                foreach (var f in Directory.GetFiles(dir, "stream_*"))
-                {
-                    try
-                    {
-                        File.Delete(f);
-                        removed++;
-                    }
-                    catch { }
-                }
-            }
-            catch { }
+            removed += StreamTempStore.Inspect(dir, MusicSource.Netease, DateTime.MaxValue, protectedPaths).Removed;
+            removed += StreamTempStore.Inspect(dir, MusicSource.QQ, DateTime.MaxValue, protectedPaths).Removed;
         }
         return removed;
     }
@@ -338,13 +328,13 @@ public static class AppSettingsService
     private static AppSettings? _pendingSettings;
     private static bool _writerRunning;
 
-    public static void Save(AppSettings settings)
+    public static bool Save(AppSettings settings)
     {
         lock (SaveLock)
         {
             // 退出时的同步保存优先，旧的排队快照不得覆盖它。
             lock (PendingLock) _pendingSettings = null;
-            WriteSettings(settings);
+            return WriteSettings(settings);
         }
     }
 
@@ -379,18 +369,33 @@ public static class AppSettingsService
         });
     }
 
-    private static void WriteSettings(AppSettings settings)
+    // Windows 上读者可能短暂占用目标。只重试原子替换，始终保留旧文件直到替换成功。
+    internal static void ReplaceSnapshot(string staging, string destination)
+    {
+        for (int retry = 0; ; retry++)
+        {
+            try { File.Move(staging, destination, overwrite: true); return; }
+            catch (Exception ex) when (retry < 3 && ex is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(5 << retry);
+            }
+        }
+    }
+
+    private static bool WriteSettings(AppSettings settings)
     {
         string staging = SettingsPath + ".tmp";
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
             File.WriteAllBytes(staging, JsonSerializer.SerializeToUtf8Bytes(settings));
-            File.Move(staging, SettingsPath, overwrite: true);
+            ReplaceSnapshot(staging, SettingsPath);
+            return true;
         }
         catch (Exception ex)
         {
             DiagnosticLogger.Warn("Settings", ex.GetType().Name);
+            return false;
         }
     }
 
@@ -399,35 +404,36 @@ public static class AppSettingsService
         "CloudLitePlayer",
         "last_queue.json");
 
-    public static void ClearLastQueue() => File.Delete(LastQueuePath);
-
     private const int MaxSavedTracks = 500;
 
-    public static TrackItem[] CaptureQueue(IReadOnlyList<TrackItem> queue, long activeTrackId, MusicSource? activeSource = null)
+    public static void ClearLastQueue()
     {
-        int count = Math.Min(queue.Count, MaxSavedTracks);
-        int start = 0;
-        if (queue.Count > count)
+        try
         {
-            for (int i = 0; i < queue.Count; i++)
-            {
-                if (queue[i].Id != activeTrackId || activeSource != null && queue[i].Source != activeSource) continue;
-                start = Math.Clamp(i - 100, 0, queue.Count - count);
-                break;
-            }
+            if (File.Exists(LastQueuePath))
+                File.Delete(LastQueuePath);
         }
-        var snapshot = new TrackItem[count];
-        for (int i = 0; i < count; i++) snapshot[i] = queue[start + i];
-        return snapshot;
+        catch { }
     }
 
-    public static void SaveLastQueue(string sourceName, IReadOnlyList<TrackItem> queue, long activeTrackId, long likedPlaylistId = 0, string queueTitle = "", MusicSource? activeSource = null)
+    internal static (TrackItem[] Tracks, int ActiveIndex) CaptureQueue(
+        IReadOnlyList<TrackItem> queue, int activeIndex)
+    {
+        int count = Math.Min(queue.Count, MaxSavedTracks);
+        if ((uint)activeIndex >= (uint)queue.Count) activeIndex = -1;
+        int start = Math.Clamp(activeIndex - 100, 0, queue.Count - count);
+        var snapshot = new TrackItem[count];
+        for (int i = 0; i < count; i++) snapshot[i] = queue[start + i];
+        return (snapshot, activeIndex - start);
+    }
+
+    public static void SaveLastQueue(string sourceName, IReadOnlyList<TrackItem> queue, int activeIndex, long likedPlaylistId = 0, string queueTitle = "")
     {
         try
         {
             if (queue == null || queue.Count == 0) return;
 
-            if (queue.Count > MaxSavedTracks) queue = CaptureQueue(queue, activeTrackId, activeSource);
+            if (queue.Count > MaxSavedTracks) (queue, activeIndex) = CaptureQueue(queue, activeIndex);
             int count = queue.Count;
             var list = new List<SavedTrackSnapshot>(count);
             for (int i = 0; i < count; i++)
@@ -438,32 +444,35 @@ public static class AppSettingsService
                 LikedPlaylistId = likedPlaylistId,
                 SourceName = sourceName ?? string.Empty,
                 QueueTitle = queueTitle ?? string.Empty,
+                ActiveIndex = activeIndex,
                 Tracks = list
             };
 
             var dir = Path.GetDirectoryName(LastQueuePath);
             if (!string.IsNullOrEmpty(dir))
                 Directory.CreateDirectory(dir);
-            File.WriteAllText(LastQueuePath, JsonSerializer.Serialize(payload));
+            string staging = LastQueuePath + ".tmp";
+            File.WriteAllBytes(staging, JsonSerializer.SerializeToUtf8Bytes(payload));
+            ReplaceSnapshot(staging, LastQueuePath);
         }
         catch { }
     }
 
-    public static (string SourceName, List<TrackItem> Tracks, long LikedPlaylistId, string QueueTitle) LoadLastQueue()
+    public static (string SourceName, List<TrackItem> Tracks, long LikedPlaylistId, string QueueTitle, int ActiveIndex) LoadLastQueue()
     {
         try
         {
             if (!File.Exists(LastQueuePath))
-                return (string.Empty, [], 0, string.Empty);
+                return (string.Empty, [], 0, string.Empty, -1);
             var json = File.ReadAllText(LastQueuePath);
             var payload = JsonSerializer.Deserialize<SavedQueueSnapshot>(json);
             if (payload?.Tracks == null || payload.Tracks.Count == 0)
-                return (string.Empty, [], 0, string.Empty);
-            return (payload.SourceName ?? string.Empty, payload.Tracks.Select(t => t.ToTrackItem()).ToList(), payload.LikedPlaylistId, payload.QueueTitle ?? string.Empty);
+                return (string.Empty, [], 0, string.Empty, -1);
+            return (payload.SourceName ?? string.Empty, payload.Tracks.Select(t => t.ToTrackItem()).ToList(), payload.LikedPlaylistId, payload.QueueTitle ?? string.Empty, payload.ActiveIndex);
         }
         catch
         {
-            return (string.Empty, [], 0, string.Empty);
+            return (string.Empty, [], 0, string.Empty, -1);
         }
     }
 

@@ -8,6 +8,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../PureTune/Services/StreamTempStore.cs" Link="Production/StreamTempStore.cs" />
+    <Compile Include="../../PureTune/Services/AppSettingsService.cs" Link="Production/AppSettingsService.cs" />
     <Compile Include="../../PureTune/Models/MusicModels.cs" Link="Production/MusicModels.cs" />
     <Compile Include="../../PureTune/Services/PlaybackPreparation.cs" Link="Production/PlaybackPreparation.cs" />
     <Compile Include="../../PureTune/Services/AudioPlayerService.cs" Link="Production/AudioPlayerService.cs" />

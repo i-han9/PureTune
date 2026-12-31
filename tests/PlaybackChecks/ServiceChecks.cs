@@ -21,7 +21,7 @@ internal static class ServiceChecks
         Ui.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => frame.Continue = false));
         Dispatcher.PushFrame(frame);
     }
-    private static T Wait<T>(Task<T> task)
+    internal static T Wait<T>(Task<T> task)
     {
         var deadline = DateTime.UtcNow.AddSeconds(8);
         while (!task.IsCompleted && DateTime.UtcNow < deadline) Pump();

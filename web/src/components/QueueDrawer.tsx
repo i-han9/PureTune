@@ -1,8 +1,8 @@
 import { observeSize } from '../windowEvents';
 import { resizeCoverUrl } from '../cover';
 import { ArtistLinks } from './ArtistLinks';
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { X, Music2, Crosshair } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { X, Music2, Crosshair, Trash2, GripVertical } from 'lucide-react';
 import { TrackArtist, TrackItem } from '../types';
 
 const ROW_HEIGHT = 52;
@@ -15,7 +15,9 @@ interface QueueDrawerProps {
   currentTrack: TrackItem | null;
   onClose: () => void;
   onPlayTrack: (track: TrackItem) => void;
-  onEdit: (action: 'clear' | 'move' | 'remove', from: number, to: number) => void;
+  onReorderQueue: (from: number, to: number) => void;
+  onRemoveTrack: (track: TrackItem) => void;
+  onClearQueue: () => void;
   onOpenArtist: (artist: TrackArtist) => void;
 }
 
@@ -26,14 +28,24 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({
   currentTrack,
   onClose,
   onPlayTrack,
-  onEdit,
+  onReorderQueue,
+  onRemoveTrack,
+  onClearQueue,
   onOpenArtist,
 }) => {
-  const [confirmClear, setConfirmClear] = useState(false);
-  useLayoutEffect(() => setConfirmClear(false), [open, queue]);
-  const dragQueue = useRef<TrackItem[] | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [range, setRange] = useState({ start: 0, end: 28 });
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setConfirmClear(false);
+      setDragIndex(null);
+      setDropIndex(null);
+    }
+  }, [open]);
 
   const isSame = (a: TrackItem | null, b: TrackItem) =>
     a != null && a.source === b.source && a.id === b.id && a.externalId === b.externalId;
@@ -80,8 +92,8 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({
       el.removeEventListener('scroll', update);
     };
   }, [open, queue.length]);
-  const sourceLabel = queueSource?.trim() || (queue.length > 0 ? '当前歌单' : '暂无队列');
 
+  const sourceLabel = queueSource?.trim() || (queue.length > 0 ? '当前歌单' : '暂无队列');
   const start = open ? Math.min(queue.length, range.start) : 0;
   const end = open ? Math.min(queue.length, range.end) : 0;
 
@@ -103,7 +115,7 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({
           transitionDuration: '300ms, 0ms, 160ms',
           transform: open ? 'translateX(0)' : 'translateX(calc(100% + 56px))',
         }}
-        className="glass-panel fixed top-[50px] right-[14px] bottom-[90px] rounded-[22px] overflow-hidden z-50 w-[340px] flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] shadow-2xl"
+        className="glass-panel fixed top-[50px] right-[14px] bottom-[90px] rounded-[22px] overflow-hidden z-50 w-[348px] flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] shadow-2xl"
       >
         <div className="px-4 py-3 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] shrink-0">
           <div className="min-w-0 flex-1">
@@ -119,12 +131,36 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            {queue.length > 0 && <button className="text-xs hover:text-[var(--accent)]" onClick={() => {
-              if (confirmClear) onEdit('clear', 0, 0);
-              setConfirmClear(!confirmClear);
-            }}>{confirmClear ? '确认清空' : '清空'}</button>}
-            {confirmClear && <button className="text-xs" onClick={() => setConfirmClear(false)}>取消</button>}
-            {currentIndex >= 0 && (
+            {queue.length > 0 && (
+              confirmClear ? (
+                <div className="flex items-center gap-1 mr-0.5">
+                  <button
+                    onClick={() => {
+                      setConfirmClear(false);
+                      onClearQueue();
+                    }}
+                    className="px-2 py-1 rounded-md text-[11px] font-medium bg-[var(--accent)] text-white cursor-pointer hover:brightness-110 transition"
+                  >
+                    确认清空
+                  </button>
+                  <button
+                    onClick={() => setConfirmClear(false)}
+                    className="px-1.5 py-1 rounded-md text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    取消
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => setConfirmClear(true)}
+                  title="清空播放队列"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[#fa2d48] transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )
+            )}
+            {currentIndex >= 0 && !confirmClear && (
               <button
                 onClick={() => scrollToCurrent(true)}
                 title="定位当前播放歌曲"
@@ -143,83 +179,120 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({
         </div>
 
         <div ref={listRef} className="flex-1 overflow-y-auto p-2">
-          {start > 0 && <div aria-hidden style={{ height: start * ROW_HEIGHT }} />}
-          {queue.slice(start, end).map((t, offset) => {
-            const i = start + offset;
-            const active = isSame(currentTrack, t);
-            return (
-              <div
-                key={`q-${t.source}-${t.id}-${t.externalId}-${i}`}
-                role="button"
-                draggable
-                title="拖动排序，或按 Ctrl + 上下方向键移动"
-                onDragStart={e => {
-                  dragQueue.current = queue;
-                  e.dataTransfer.effectAllowed = 'move';
-                  e.dataTransfer.setData('application/x-puretune-queue', String(i));
-                }}
-                onDragOver={e => { if (dragQueue.current === queue) e.preventDefault(); }}
-                onDragEnd={() => { dragQueue.current = null; }}
-                onDrop={e => {
-                  e.preventDefault();
-                  const from = parseInt(e.dataTransfer.getData('application/x-puretune-queue'), 10);
-                  if (dragQueue.current === queue && queue[from] && from !== i) onEdit('move', from, i);
-                  dragQueue.current = null;
-                }}
-                tabIndex={0}
-                onClick={() => onPlayTrack(t)}
-                onKeyDown={(e) => {
-                  if (e.target !== e.currentTarget) return;
-                  if (e.ctrlKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-                    e.preventDefault();
-                    const to = i + (e.key === 'ArrowUp' ? -1 : 1);
-                    if (queue[to]) onEdit('move', i, to);
-                    return;
-                  }
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onPlayTrack(t);
-                  }
-                }}
-                style={{ height: ROW_HEIGHT }}
-                className={`w-full px-2.5 rounded-lg flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
-                  active ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]'
-                }`}
-              >
-                {t.thumbCoverUrl || t.coverUrl ? (
-                  <img draggable={false}
-                    src={resizeCoverUrl(t.thumbCoverUrl || t.coverUrl, 120)}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    className="w-9 h-9 rounded-[6px] object-cover shrink-0"
-                  />
-                ) : (
-                  <div className="w-9 h-9 rounded-[6px] bg-[var(--bg-surface)] flex items-center justify-center shrink-0">
-                    <Music2 className="w-4 h-4 text-[var(--text-muted)]" />
-                  </div>
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className={`text-[12.5px] truncate ${active ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text-primary)]'}`}>
-                    {t.name}
-                  </div>
-                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                    <ArtistLinks
-                      track={t}
-                      onOpenArtist={(ar) => {
-                        onClose();
-                        onOpenArtist(ar);
+          {queue.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center text-[var(--text-muted)] gap-2 px-6">
+              <Music2 className="w-8 h-8 opacity-40" />
+              <p className="text-[12.5px]">当前待播队列为空</p>
+            </div>
+          ) : (
+            <>
+              {start > 0 && <div aria-hidden style={{ height: start * ROW_HEIGHT }} />}
+              {queue.slice(start, end).map((t, offset) => {
+                const i = start + offset;
+                const active = isSame(currentTrack, t);
+                const isDragging = dragIndex === i;
+                const showDropTop = dragIndex !== null && dropIndex === i && dragIndex > i;
+                const showDropBottom = dragIndex !== null && dropIndex === i && dragIndex < i;
+                return (
+                  <div
+                    key={`q-${t.source}-${t.id}-${t.externalId}-${i}`}
+                    role="button"
+                    tabIndex={0}
+                    draggable
+                    onDragStart={(e) => {
+                      setDragIndex(i);
+                      setDropIndex(i);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', String(i));
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dropIndex !== i) setDropIndex(i);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (dragIndex !== null && dragIndex !== i) {
+                        onReorderQueue(dragIndex, i);
+                      }
+                      setDragIndex(null);
+                      setDropIndex(null);
+                    }}
+                    onDragEnd={() => {
+                      setDragIndex(null);
+                      setDropIndex(null);
+                    }}
+                    onClick={() => onPlayTrack(t)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onPlayTrack(t);
+                      }
+                    }}
+                    style={{ height: ROW_HEIGHT }}
+                    className={`group relative w-full px-1.5 rounded-lg flex items-center gap-2 text-left transition-colors cursor-pointer ${
+                      active ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]'
+                    } ${isDragging ? 'opacity-45' : ''}`}
+                  >
+                    {showDropTop && (
+                      <div className="pointer-events-none absolute top-0 left-2 right-2 h-[2px] rounded-full bg-[var(--accent)]" />
+                    )}
+                    {showDropBottom && (
+                      <div className="pointer-events-none absolute bottom-0 left-2 right-2 h-[2px] rounded-full bg-[var(--accent)]" />
+                    )}
+                    <span
+                      title="拖动调整播放顺序"
+                      onClick={(e) => e.stopPropagation()}
+                      className="w-4 h-7 flex items-center justify-center text-[var(--text-muted)] opacity-0 group-hover:opacity-70 hover:!opacity-100 cursor-grab active:cursor-grabbing shrink-0 transition-opacity"
+                    >
+                      <GripVertical className="w-3.5 h-3.5" />
+                    </span>
+                    {t.thumbCoverUrl || t.coverUrl ? (
+                      <img
+                        src={resizeCoverUrl(t.thumbCoverUrl || t.coverUrl, 120)}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        className="w-9 h-9 rounded-[6px] object-cover shrink-0"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded-[6px] bg-[var(--bg-surface)] flex items-center justify-center shrink-0">
+                        <Music2 className="w-4 h-4 text-[var(--text-muted)]" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className={`text-[12.5px] truncate ${active ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text-primary)]'}`}>
+                        {t.name}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                        <ArtistLinks
+                          track={t}
+                          onOpenArtist={(ar) => {
+                            onClose();
+                            onOpenArtist(ar);
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <span className="text-[11px] text-[var(--text-muted)] tnum shrink-0 group-hover:hidden">
+                      {t.durationText}
+                    </span>
+                    <button
+                      title="从队列移除"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveTrack(t);
                       }}
-                    />
+                      className="hidden group-hover:flex w-6 h-6 rounded-md items-center justify-center text-[var(--text-muted)] hover:text-[#fa2d48] hover:bg-[var(--bg-surface)] shrink-0 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                </div>
-                <span className="text-[11px] text-[var(--text-muted)] tnum shrink-0">{t.durationText}</span>
-                <button aria-label="移出待播清单" className="shrink-0 px-1 hover:text-[var(--accent)]"
-                  onClick={e => { e.stopPropagation(); onEdit('remove', i, i); }}>×</button>
-              </div>
-            );
-          })}
-          {end < queue.length && <div aria-hidden style={{ height: (queue.length - end) * ROW_HEIGHT }} />}
+                );
+              })}
+              {end < queue.length && <div aria-hidden style={{ height: (queue.length - end) * ROW_HEIGHT }} />}
+            </>
+          )}
         </div>
       </aside>
     </>
