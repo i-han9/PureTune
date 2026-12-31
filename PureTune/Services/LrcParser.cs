@@ -6,8 +6,20 @@ namespace CloudLitePlayer.Services;
 
 public static partial class LrcParser
 {
-    [GeneratedRegex(@"\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\]")]
+    [GeneratedRegex(@"\[(\d{1,3}):(\d{2})(?:[\.:](\d{1,3}))?\]")]
     private static partial Regex TimestampRegex();
+
+    [GeneratedRegex(@"<(\d{1,3}):(\d{2})(?:[\.:](\d{1,3}))?>([^<]*)")]
+    private static partial Regex EnhancedWordRegex();
+
+    [GeneratedRegex(@"<\d{1,3}:\d{2}(?:[\.:]\d{1,3})?>")]
+    private static partial Regex EnhancedWordTagRegex();
+
+    [GeneratedRegex(@"^\[offset:\s*([+-]?\d+)\s*\]$", RegexOptions.IgnoreCase)]
+    private static partial Regex OffsetTagRegex();
+
+    [GeneratedRegex(@"^\[(?:ti|ar|al|by|au|re|ve|length|offset|tool|total|hash|sign|qq|id):[^\]]*\]$", RegexOptions.IgnoreCase)]
+    private static partial Regex MetaTagLineRegex();
 
     [GeneratedRegex(@"^\[(\d+),(\d+)\](.*)$")]
     private static partial Regex YrcLineRegex();
@@ -24,51 +36,82 @@ public static partial class LrcParser
     [GeneratedRegex(@"<\d+,\d+(?:,\d+)?>")]
     private static partial Regex AngleWordTimingRegex();
 
-    [GeneratedRegex(@"^(?:作[词詞曲]|词曲|詞曲|[词詞曲]|[编編]曲|制作人|製作人|作词作曲|作詞作曲|[录錄]音|混音|母带|监制|和声|吉他|贝斯|鼓|钢琴|弦乐|OP|SP|Lyrics? by|Composed by|Arranged by|Lyricist|Composer)\s*[:：]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex CreditLabel();
+    [GeneratedRegex(@"^(?:作[词詞曲]|词曲|詞曲|[词詞曲]|[编編]曲|制作人|製作人|作词作曲|作詞作曲|[录錄]音|混音|母带|监制|和声|吉他|贝斯|鼓|钢琴|弦乐|OP|SP|Lyrics? by|Composed by|Arranged by|Lyricist|Composer|Arranger|Producer)\s*[:：]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CreditLabelRegex();
 
-    public static List<LyricLine> Parse(string? lrc, string? tlyric = null, string? romalrc = null, string? yrc = null, string? ytlrc = null, string? yromalrc = null) =>
-        ParseCore(lrc, tlyric, romalrc, yrc, ytlrc, yromalrc, netease: false);
+    public static List<LyricLine> Parse(
+        string? lrc,
+        string? tlyric = null,
+        string? romalrc = null,
+        string? yrc = null,
+        string? ytlrc = null,
+        string? yromalrc = null,
+        long durationMs = 0) =>
+        ParseCore(lrc, tlyric, romalrc, yrc, ytlrc, yromalrc, durationMs, netease: false);
 
-    internal static List<LyricLine> ParseNetease(string? lrc, string? tlyric, string? romalrc,
-        string? yrc, string? ytlrc, string? yromalrc) =>
-        ParseCore(lrc, tlyric, romalrc, yrc, ytlrc, yromalrc, netease: true);
+    internal static List<LyricLine> ParseNetease(
+        string? lrc,
+        string? tlyric = null,
+        string? romalrc = null,
+        string? yrc = null,
+        string? ytlrc = null,
+        string? yromalrc = null) =>
+        ParseCore(lrc, tlyric, romalrc, yrc, ytlrc, yromalrc, durationMs: 0, netease: true);
 
-    private static List<LyricLine> ParseCore(string? lrc, string? tlyric, string? romalrc,
-        string? yrc, string? ytlrc, string? yromalrc, bool netease)
+    private static List<LyricLine> ParseCore(
+        string? lrc,
+        string? tlyric,
+        string? romalrc,
+        string? yrc,
+        string? ytlrc,
+        string? yromalrc,
+        long durationMs,
+        bool netease)
     {
-        // LRC 中的署名时间通常比 YRC 更完整。先收集署名，正文匹配译文和音译后再合并。
+        // 先提取署名，正文匹配译文/音译后再合并，防止署名吞掉演唱行翻译或被重复/遗漏
         var credits = new List<(LyricLine Line, bool Intro)>();
-        var mainEntries = ParseSingle(lrc, isAuxiliary: false, credits, netease);
-        if (string.IsNullOrWhiteSpace(yrc) && lrc?.Contains("]") == true && lrc.Contains('('))
-            yrc = lrc;
-        var yrcLines = ParseYrc(yrc, credits);
+        var lrcEntries = ParseSingle(lrc, isAuxiliary: false, credits, netease);
+        string? effectiveYrc = string.IsNullOrWhiteSpace(yrc) && lrc?.Contains(']') == true && lrc.Contains('(') ? lrc : yrc;
+        var yrcLines = ParseYrc(effectiveYrc, credits);
         var transEntries = ParseSingle(tlyric, isAuxiliary: true);
         var romaEntries = ParseSingle(romalrc, isAuxiliary: true);
 
-        if (yrcLines.Count > 0)
+        if (yrcLines.Any(line => line.HasTimedWords))
         {
-            var timedTranslations = ParseSingle(ytlrc, isAuxiliary: true);
-            var timedReadings = ParseSingle(yromalrc, isAuxiliary: true);
-            var translated = ResolveAuxiliaryForYrc(yrcLines, timedTranslations, mainEntries, transEntries);
-            var readings = ResolveAuxiliaryForYrc(yrcLines, timedReadings, mainEntries, romaEntries);
+            var yrcTransEntries = ParseSingle(ytlrc, isAuxiliary: true);
+            var yrcRomaEntries = ParseSingle(yromalrc, isAuxiliary: true);
+
+            // 翻译：优先使用官方 YRC 同轴 ytlrc；若缺失或命中极低，则通过 LRC 文本桥接 + 偏移补偿回退到 tlyric
+            var resolvedTrans = ResolveAuxiliaryForYrc(yrcLines, yrcTransEntries, lrcEntries, transEntries);
+            // 音译（罗马音/韩语注音/粤拼）：同样优先 yromalrc，其次 LRC 桥接回退 romalrc
+            var resolvedRoma = ResolveAuxiliaryForYrc(yrcLines, yrcRomaEntries, lrcEntries, romaEntries);
+
             for (int i = 0; i < yrcLines.Count; i++)
             {
-                yrcLines[i].Translation = translated[i];
-                yrcLines[i].Romaji = readings[i];
+                yrcLines[i].Translation = resolvedTrans[i];
+                yrcLines[i].Romaji = resolvedRoma[i];
             }
-            // 保留原来对无标签的前置信息行的支持。
-            foreach (var (time, text) in mainEntries)
+
+            // 保留 lrc 里早于首句 YRC 的无标签前置信息行
+            var firstSungYrc = yrcLines.FirstOrDefault(l => l.HasTimedWords) ?? yrcLines[0];
+            foreach (var (time, text) in lrcEntries)
             {
-                if (time >= yrcLines[0].Time) break;
-                credits.Add((new LyricLine { Time = time, Text = text, Duration = TimeSpan.FromSeconds(2) }, true));
+                if (time >= firstSungYrc.Time) break;
+                credits.Add((new LyricLine { Time = time, Text = text, Duration = TimeSpan.FromSeconds(2), Words = [] }, true));
             }
             return MergeCredits(yrcLines, credits);
         }
 
-        var result = new List<LyricLine>(mainEntries.Count);
+        if (lrcEntries.Count == 0)
+            return credits.Count > 0 ? MergeCredits([], credits) : ParseUnsyncedPlainText(lrc, durationMs);
 
-        var lrcEntries = mainEntries;
+        // 若单文件 .lrc 内自带同时间戳双语行（如 [00:12.34]原文 + [00:12.34]翻译），自动拆分为主轨与翻译轨
+        if (transEntries.Count == 0 && romaEntries.Count == 0)
+            SplitSameTimestampBilingual(ref lrcEntries, out transEntries, out romaEntries);
+
+        var enhancedMap = ParseEnhancedWordLines(lrc);
+
+        var result = new List<LyricLine>(lrcEntries.Count);
         var lrcTimes = new TimeSpan[lrcEntries.Count];
         var isSung = new bool[lrcEntries.Count];
         for (int i = 0; i < lrcEntries.Count; i++)
@@ -88,12 +131,21 @@ public static partial class LrcParser
                 : 4500.0;
             var duration = TimeSpan.FromMilliseconds(durMs);
 
+            List<LyricWord>? enhWords = null;
+            bool hasEnhanced = enhancedMap != null &&
+                               enhancedMap.TryGetValue((long)Math.Round(time.TotalMilliseconds), out enhWords) &&
+                               enhWords.Count > 0;
+            List<LyricWord> words = hasEnhanced
+                ? FinalizeEnhancedWords(enhWords!, time + duration)
+                : BuildFallbackWords(time, duration, text);
+
             result.Add(new LyricLine
             {
                 Time = time,
                 Duration = duration,
                 Text = text,
-                Words = BuildFallbackWords(time, duration, text),
+                HasTimedWords = hasEnhanced,
+                Words = words,
                 Translation = matchedTrans[i],
                 Romaji = matchedRoma[i]
             });
@@ -118,8 +170,167 @@ public static partial class LrcParser
                 line.Time = body[0].Time;
             unique.Add(line);
         }
-        // 稳定排序保证同一时间的署名先展示，定位到该时刻时选中演唱行。
+        // 稳定排序保证同一时间的署名在演唱行之前展示，定位到该时刻时选中演唱行
         return unique.Concat(body).OrderBy(line => line.Time).ToList();
+    }
+
+    private static void SplitSameTimestampBilingual(
+        ref List<(TimeSpan Time, string Text)> entries,
+        out List<(TimeSpan Time, string Text)> trans,
+        out List<(TimeSpan Time, string Text)> roma)
+    {
+        trans = [];
+        roma = [];
+        if (entries.Count < 4) return;
+
+        var groups = new List<List<(TimeSpan Time, string Text)>>();
+        foreach (var e in entries)
+        {
+            if (groups.Count > 0 &&
+                Math.Abs((e.Time - groups[^1][0].Time).TotalMilliseconds) <= 15.0 &&
+                !groups[^1].Any(x => string.Equals(x.Text, e.Text, StringComparison.OrdinalIgnoreCase)))
+            {
+                groups[^1].Add(e);
+            }
+            else
+            {
+                groups.Add([e]);
+            }
+        }
+
+        int multiGroups = groups.Count(g => g.Count >= 2);
+        if (multiGroups < 2 || multiGroups * 4 < groups.Count)
+            return;
+
+        var primary = new List<(TimeSpan Time, string Text)>(groups.Count);
+        foreach (var g in groups)
+        {
+            primary.Add(g[0]);
+            if (g.Count >= 2) trans.Add(g[1]);
+            if (g.Count >= 3) roma.Add(g[2]);
+        }
+        entries = primary;
+    }
+
+    private static Dictionary<long, List<LyricWord>>? ParseEnhancedWordLines(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || !raw.Contains('<'))
+            return null;
+
+        Dictionary<long, List<LyricWord>>? map = null;
+        long offsetMs = 0;
+        foreach (var line in raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = line.Trim();
+            var om = OffsetTagRegex().Match(trimmed);
+            if (om.Success && long.TryParse(om.Groups[1].ValueSpan, out long parsedOffset))
+            {
+                offsetMs = parsedOffset;
+                continue;
+            }
+            if (!trimmed.Contains('<')) continue;
+            var lineMatches = TimestampRegex().Matches(trimmed);
+            if (lineMatches.Count == 0) continue;
+
+            string body = TimestampRegex().Replace(trimmed, string.Empty);
+            var wordMatches = EnhancedWordRegex().Matches(body);
+            if (wordMatches.Count == 0) continue;
+
+            var parsedWords = new List<LyricWord>(wordMatches.Count);
+            foreach (Match wm in wordMatches)
+            {
+                string wText = wm.Groups[4].Value;
+                if (wText.Length == 0) continue;
+                var wt = ParseTimestampGroups(wm.Groups[1].ValueSpan, wm.Groups[2].ValueSpan, wm.Groups[3], offsetMs);
+                parsedWords.Add(new LyricWord { Start = wt, Duration = TimeSpan.Zero, Text = wText });
+            }
+            if (parsedWords.Count == 0) continue;
+
+            map ??= new Dictionary<long, List<LyricWord>>();
+            foreach (Match lm in lineMatches)
+            {
+                var lt = ParseTimestampGroups(lm.Groups[1].ValueSpan, lm.Groups[2].ValueSpan, lm.Groups[3], offsetMs);
+                long key = (long)Math.Round(lt.TotalMilliseconds);
+                map.TryAdd(key, parsedWords);
+            }
+        }
+        return map;
+    }
+
+    private static List<LyricWord> FinalizeEnhancedWords(List<LyricWord> rawWords, TimeSpan lineEnd)
+    {
+        var result = new List<LyricWord>(rawWords.Count);
+        for (int i = 0; i < rawWords.Count; i++)
+        {
+            var cur = rawWords[i];
+            TimeSpan nextStart = i + 1 < rawWords.Count ? rawWords[i + 1].Start : lineEnd;
+            double ms = Math.Clamp((nextStart - cur.Start).TotalMilliseconds, 80.0, 4000.0);
+            result.Add(new LyricWord
+            {
+                Start = cur.Start,
+                Duration = TimeSpan.FromMilliseconds(ms),
+                Text = cur.Text
+            });
+        }
+        return result;
+    }
+
+    private static List<LyricLine> ParseUnsyncedPlainText(string? raw, long durationMs)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return [];
+
+        var textLines = new List<string>();
+        foreach (var line in raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            string trimmed = line.Trim();
+            if (trimmed.Length == 0 || MetaTagLineRegex().IsMatch(trimmed))
+                continue;
+            textLines.Add(trimmed);
+        }
+
+        if (textLines.Count == 0)
+            return [];
+
+        // 无时间轴的内嵌/本地纯文本歌词：按曲长均匀铺开估算时间轴，首行稳稳停在顶部且可顺滑阅读/点击跳转
+        double stepMs = durationMs > 4000
+            ? Math.Clamp((durationMs - 2000.0) / Math.Max(1, textLines.Count), 1200.0, 6500.0)
+            : 3500.0;
+
+        var result = new List<LyricLine>(textLines.Count);
+        for (int i = 0; i < textLines.Count; i++)
+        {
+            var t = TimeSpan.FromMilliseconds(Math.Round(i * stepMs));
+            var d = TimeSpan.FromMilliseconds(stepMs);
+            result.Add(new LyricLine
+            {
+                Time = t,
+                Duration = d,
+                Text = textLines[i],
+                HasTimedWords = false,
+                Words = BuildFallbackWords(t, d, textLines[i])
+            });
+        }
+        return result;
+    }
+
+    private static TimeSpan ParseTimestampGroups(ReadOnlySpan<char> minSpan, ReadOnlySpan<char> secSpan, Group fracGroup, long offsetMs)
+    {
+        int min = int.Parse(minSpan);
+        int sec = int.Parse(secSpan);
+        int ms = 0;
+        if (fracGroup.Success)
+        {
+            var frac = fracGroup.ValueSpan;
+            ms = frac.Length switch
+            {
+                1 => int.Parse(frac) * 100,
+                2 => int.Parse(frac) * 10,
+                _ => int.Parse(frac[..3])
+            };
+        }
+        double totalMs = min * 60000.0 + sec * 1000.0 + ms + offsetMs;
+        return TimeSpan.FromMilliseconds(Math.Max(0.0, totalMs));
     }
 
     /// <summary>
@@ -179,7 +390,9 @@ public static partial class LrcParser
                 lrcTimes[i] = lrcEntries[i].Time;
                 lrcSung[i] = true;
             }
-            var lrcMatchedAux = MatchAuxiliaryMonotonic(lrcTimes, lrcSung, lrcAuxEntries, maxWindowMs: 900.0);
+            var indices = new int[lrcTimes.Length];
+            var consumed = new HashSet<int>();
+            var lrcMatchedAux = MatchAuxiliaryMonotonic(lrcTimes, lrcSung, lrcAuxEntries, maxWindowMs: 900.0, indices);
 
             var lrcNorms = new string[lrcEntries.Count];
             for (int i = 0; i < lrcEntries.Count; i++)
@@ -229,6 +442,7 @@ public static partial class LrcParser
                     deltas.Add((lrcEntries[bestLrc].Time - yrcLines[i].Time).TotalMilliseconds);
                     if (!string.IsNullOrEmpty(lrcMatchedAux[bestLrc]))
                     {
+                        consumed.Add(indices[bestLrc]);
                         bridged[i] = lrcMatchedAux[bestLrc];
                         bridgedHits++;
                     }
@@ -249,7 +463,9 @@ public static partial class LrcParser
                 for (int i = 0; i < n; i++)
                     shiftedTimes[i] = yrcTimes[i] + TimeSpan.FromMilliseconds(offsetMs);
 
-                var fallback = MatchAuxiliaryMonotonic(shiftedTimes, yrcSung, lrcAuxEntries, maxWindowMs: 1100.0);
+                // 文本桥接已用过的辅轨行不能再次填到邻句；相同文字的不同时间戳仍可独立使用。
+                var remaining = lrcAuxEntries.Where((_, index) => !consumed.Contains(index)).ToList();
+                var fallback = MatchAuxiliaryMonotonic(shiftedTimes, yrcSung, remaining, maxWindowMs: 1100.0);
                 for (int i = 0; i < n; i++)
                 {
                     if (string.IsNullOrEmpty(bridged[i]) && !string.IsNullOrEmpty(fallback[i]))
@@ -307,7 +523,7 @@ public static partial class LrcParser
         TimeSpan[] mainTimes,
         bool[] isSung,
         List<(TimeSpan Time, string Text)> entries,
-        double maxWindowMs)
+        double maxWindowMs, int[]? indices = null)
     {
         int n = mainTimes.Length;
         var matched = new string[n];
@@ -362,6 +578,7 @@ public static partial class LrcParser
 
             if (bestIdx >= 0)
             {
+                if (indices != null) indices[i] = bestIdx;
                 matched[i] = entries[bestIdx].Text;
                 cursor = bestIdx + 1;
             }
@@ -384,12 +601,23 @@ public static partial class LrcParser
         return sb.ToString();
     }
 
+    // 各轨可能乱序。仅在该轨首句之前的署名才需要随首句对齐。
+    private static void MarkIntro(List<(LyricLine Line, bool Intro)> credits, int start, TimeSpan first)
+    {
+        for (int i = start; i < credits.Count; i++)
+        {
+            var line = credits[i].Line;
+            credits[i] = (line, line.Time <= first);
+        }
+    }
+
     private static List<LyricLine> ParseYrc(string? yrc, List<(LyricLine Line, bool Intro)> credits)
     {
         var list = new List<LyricLine>();
         if (string.IsNullOrWhiteSpace(yrc))
             return list;
 
+        int creditStart = credits.Count;
         var lines = yrc.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
         foreach (var raw in lines)
         {
@@ -401,7 +629,7 @@ public static partial class LrcParser
             if (trimmed[0] == '{')
             {
                 if (TryParseYrcCreditJson(trimmed, out var creditLine))
-                    credits.Add((creditLine, list.Count == 0));
+                    credits.Add((creditLine, false));
                 continue;
             }
 
@@ -452,7 +680,9 @@ public static partial class LrcParser
             });
         }
 
-        return list.OrderBy(line => line.Time).ToList();
+        list.Sort((a, b) => a.Time.CompareTo(b.Time));
+        if (list.Count > 0) MarkIntro(credits, creditStart, list[0].Time);
+        return list;
     }
 
     private static bool TryParseYrcCreditJson(string jsonLine, out LyricLine line)
@@ -466,7 +696,7 @@ public static partial class LrcParser
                 return false;
 
             if (!long.TryParse(tEl.ToString(), out long ms)) return false;
-            var sb = new System.Text.StringBuilder();
+            var sb = new StringBuilder();
             foreach (var item in cEl.EnumerateArray())
             {
                 if (item.TryGetProperty("tx", out var txEl))
@@ -557,6 +787,7 @@ public static partial class LrcParser
 
         string text = InlineWordTimingRegex().Replace(raw, string.Empty);
         text = AngleWordTimingRegex().Replace(text, string.Empty);
+        text = EnhancedWordTagRegex().Replace(text, string.Empty);
         text = text.Trim();
         if (text == "//" || text == "/")
             return string.Empty;
@@ -566,10 +797,12 @@ public static partial class LrcParser
     private static List<(TimeSpan Time, string Text)> ParseSingle(string? raw, bool isAuxiliary,
         List<(LyricLine Line, bool Intro)>? credits = null, bool netease = false)
     {
+        int creditStart = credits?.Count ?? 0;
         var list = new List<(TimeSpan, string)>();
         if (string.IsNullOrWhiteSpace(raw))
             return list;
 
+        long offsetMs = 0;
         var lines = raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
         foreach (var line in lines)
         {
@@ -577,10 +810,20 @@ public static partial class LrcParser
             if (trimmed.Length == 0)
                 continue;
 
+            var om = OffsetTagRegex().Match(trimmed);
+            if (om.Success && long.TryParse(om.Groups[1].ValueSpan, out long parsedOffset))
+            {
+                offsetMs = parsedOffset;
+                continue;
+            }
+
             if (trimmed[0] == '{')
             {
                 if (!isAuxiliary && TryParseYrcCreditJson(trimmed, out var credit))
-                    credits?.Add((credit, list.Count == 0));
+                {
+                    if (credits != null) credits.Add((credit, false));
+                    else list.Add((credit.Time, credit.Text));
+                }
                 continue;
             }
 
@@ -590,7 +833,7 @@ public static partial class LrcParser
             {
                 var yBody = isAuxiliary ? CleanAuxiliaryText(ym.Groups[3].Value) : InlineWordTimingRegex().Replace(ym.Groups[3].Value, string.Empty).Trim();
                 if (!string.IsNullOrEmpty(yBody))
-                    list.Add((TimeSpan.FromMilliseconds(Math.Max(0, yStartMs)), yBody));
+                    list.Add((TimeSpan.FromMilliseconds(Math.Max(0, yStartMs + offsetMs)), yBody));
                 continue;
             }
 
@@ -599,33 +842,23 @@ public static partial class LrcParser
                 continue;
 
             var text = TimestampRegex().Replace(line, string.Empty);
+            text = EnhancedWordTagRegex().Replace(text, string.Empty);
             text = isAuxiliary ? CleanAuxiliaryText(text) : text.Trim();
             if (string.IsNullOrEmpty(text))
                 continue;
 
             foreach (Match m in matches)
             {
-                int min = int.Parse(m.Groups[1].ValueSpan);
-                int sec = int.Parse(m.Groups[2].ValueSpan);
-                int ms = 0;
-                if (m.Groups[3].Success)
-                {
-                    var frac = m.Groups[3].ValueSpan;
-                    ms = frac.Length switch
-                    {
-                        1 => int.Parse(frac) * 100,
-                        2 => int.Parse(frac) * 10,
-                        _ => int.Parse(frac[..3])
-                    };
-                }
-                var time = new TimeSpan(0, 0, min, sec, ms);
-                if (netease && credits != null && CreditLabel().IsMatch(text))
-                    credits.Add((new LyricLine { Time = time, Text = text, Duration = TimeSpan.FromSeconds(2) }, list.Count == 0));
+                var ts = ParseTimestampGroups(m.Groups[1].ValueSpan, m.Groups[2].ValueSpan, m.Groups[3], offsetMs);
+                if (netease && !isAuxiliary && credits != null && CreditLabelRegex().IsMatch(text))
+                    credits.Add((new LyricLine { Time = ts, Text = text, Duration = TimeSpan.FromSeconds(2), Words = [] }, false));
                 else
-                    list.Add((time, text));
+                    list.Add((ts, text));
             }
         }
 
-        return list.OrderBy(line => line.Item1).ToList();
+        var sorted = list.OrderBy(item => item.Item1).ToList();
+        if (credits != null && sorted.Count > 0) MarkIntro(credits, creditStart, sorted[0].Item1);
+        return sorted;
     }
 }

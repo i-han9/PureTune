@@ -192,6 +192,7 @@ type TrackPage = {
   canRemove?: boolean;
   removeLabel?: string;
   playlistId?: number;
+  playlistExternalId?: string;
   playlistExternalKind?: number;
   playlistSource?: MusicSource;
   isLikedPlaylist?: boolean;
@@ -290,6 +291,7 @@ async function loadPage(route: RouteView, source: MusicSource): Promise<PageData
       canRemove: Boolean(data.isMine),
       removeLabel: '从歌单中移除',
       playlistId: data.id || pl.id,
+      playlistExternalId: data.externalId || pl.externalId,
       playlistExternalKind: data.externalKind ?? pl.externalKind,
       playlistSource: data.source || pl.source,
       isLikedPlaylist: Boolean(pl.isLikedPlaylist || (pl.source === 'QQ' && pl.isMine && pl.externalKind === 201)),
@@ -853,8 +855,11 @@ export default function App() {
         const res = await rpc<{ ok: boolean; alreadyExists: boolean }>('playlist.addTrack', {
           source: pl.source,
           playlistId: pl.id,
+          externalId: pl.externalId || '',
           externalKind: pl.externalKind,
           trackId: track.id,
+          trackExternalId: track.externalId || '',
+          trackIsSynthetic: Boolean(track.isSyntheticQqId),
         });
         if (res.alreadyExists) showToast(`《${track.name}》已在「${pl.name}」中`);
         else if (res.ok) {
@@ -892,8 +897,11 @@ export default function App() {
         const res = await rpc<{ ok: boolean }>('playlist.removeTrack', {
           source: visibleTrackPage.playlistSource || activeSource,
           playlistId: visibleTrackPage.playlistId,
+          externalId: visibleTrackPage.playlistExternalId || '',
           externalKind: visibleTrackPage.playlistExternalKind || 0,
           trackId: track.id,
+          trackExternalId: track.externalId || '',
+          trackIsSynthetic: Boolean(track.isSyntheticQqId),
         });
         if (res.ok) {
           setTrackPageData((cur) =>
@@ -1109,6 +1117,7 @@ export default function App() {
           coverUrl: route.playlist.coverUrl,
           tracks: [],
           playlistId: route.playlist.id,
+          playlistExternalId: route.playlist.externalId,
           playlistExternalKind: route.playlist.externalKind,
           playlistSource: route.playlist.source,
           isLikedPlaylist: Boolean(
@@ -1148,6 +1157,8 @@ export default function App() {
       {/* Sidebar Drawer */}
       <Sidebar
         expanded={sidebarOpen}
+        hoverExpandEnabled={Boolean(settings.hoverExpandSidebar)}
+        suppressHover={lyricsOpen || settingsOpen || audioOpen || queueOpen || Boolean(collectTrack) || whatsNewOpen}
         searchRequest={searchRequest}
         onToggleExpanded={(next) => {
           if (sidebarGuideOpen) dismissSidebarGuide();
@@ -2106,6 +2117,32 @@ export default function App() {
         currentTrack={player.track}
         onClose={() => setQueueOpen(false)}
         onPlayTrack={(t) => handlePlayTrack(t)}
+        onReorderQueue={async (from, to) => {
+          setQueueTracks((prev) => {
+            if (from < 0 || to < 0 || from >= prev.length || to >= prev.length || from === to) return prev;
+            const next = [...prev];
+            const [item] = next.splice(from, 1);
+            next.splice(to, 0, item);
+            return next;
+          });
+          try {
+            const res = await rpc<{ ok: boolean; queue?: TrackItem[] }>('player.reorderQueue', { from, to });
+            if (res.queue) setQueueTracks(res.queue);
+          } catch {}
+        }}
+        onRemoveTrack={async (t) => {
+          try {
+            const res = await rpc<{ ok: boolean; queue?: TrackItem[] }>('player.removeFromQueue', { track: t });
+            if (res.queue) setQueueTracks(res.queue);
+          } catch {}
+        }}
+        onClearQueue={async () => {
+          try {
+            await rpc('player.clearQueue');
+            setQueueTracks([]);
+            setLyrics([]);
+          } catch {}
+        }}
         onOpenArtist={(artist) => {
           if (lyricsOpen) {
             if (resizingWindow.current) return;

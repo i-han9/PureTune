@@ -24,6 +24,30 @@ internal static class Program
             return await client.GetLyricsAsync(123);
         }
 
+        static TimeSpan Ms(int n) => TimeSpan.FromMilliseconds(n);
+        var unordered = await Read(new
+        {
+            lrc = new { lyric = "[00:05.000]Producer: P\n[00:06.000]Arranger: Q\n[00:01.000]甲" },
+            yrc = new { lyric = """
+                {"t":7000,"c":[{"tx":"混音：乙"}]}
+                [1000,200](1000,200,0)甲
+                [1300,200](1300,200,0)乙
+                """ },
+            ytlrc = new { lyric = "[1000,200](1000,200,0)A" },
+            yromalrc = new { lyric = "[1000,200](1000,200,0)jia" }
+        });
+        Check(unordered.Select(l => l.Time).SequenceEqual(new[] { Ms(1000), Ms(1300), Ms(5000), Ms(6000), Ms(7000) })
+            && unordered[2].Text == "Producer: P" && unordered[3].Text == "Arranger: Q", "unordered outro credits");
+        Check(unordered[0].Translation == "A" && unordered[0].Romaji == "jia" &&
+            !unordered[1].HasTranslation && !unordered[1].HasRomaji, "word-timed auxiliaries consumed once");
+        var bridge = await Read(new
+        {
+            lrc = new { lyric = "[00:01.300]甲" },
+            yrc = new { lyric = "[1000,200](1000,200,0)甲\n[1300,200](1300,200,0)乙" },
+            tlyric = new { lyric = "[00:01.300]A" }
+        });
+        Check(bridge.Count(l => l.Translation == "A") == 1, "bridge and fallback cannot share an entry");
+
         var lines = await Read(new
         {
             lrc = new { lyric = """
@@ -61,7 +85,8 @@ internal static class Program
             tlyric = new { lyric = "[00:00.000]A" },
             romalrc = new { lyric = "[00:00.000]jia" }
         });
-        Check(plain.Count == 3 && !plain[0].HasTranslation && !plain[0].HasRomaji &&
+        Check(plain.Select(l => l.Text).SequenceEqual(new[] { "作词: 甲", "甲", "甲" }) &&
+            plain[2].Time == Ms(1000) && !plain[2].HasTimedWords && !plain[0].HasTranslation && !plain[0].HasRomaji &&
             plain[1].Translation == "A" && plain[1].Romaji == "jia" && !plain[1].HasTimedWords,
             "invalid YRC falls back to LRC, retaining repeated vocals");
 
