@@ -29,9 +29,8 @@ public sealed partial class PureTuneBridge
             !user.IsSvip && user.VipType <= 0 ? user.UserId.ToString() : null;
     }
 
-    private PlaybackCacheKey TrialKey(TrackItem track) => new(track.Source, track.Id,
-        AudioQuality.Standard, track.Source == MusicSource.QQ ? _trialQqRevision : 0,
-        track.Source == MusicSource.Netease ? _netease.LoginStamp : -1);
+    private PlaybackCacheKey TrialKey(TrackItem track) =>
+        TrialSnapshot.KeyFor(track, _trialQqRevision, _netease.LoginStamp);
 
     private TrialSnapshot? Recent(MusicSource source)
     {
@@ -118,11 +117,9 @@ public sealed partial class PureTuneBridge
 
     private void ObserveTrial(TimeSpan pos, TimeSpan duration)
     {
-        if (_trialObserved || pos.TotalSeconds < 0.2 || _player.CurrentTrack is not { } track ||
-            !TrialSnapshot.InScope(TrialMode(track.Source), track.Source, _activeSource)) return;
-        bool preview = TrialSnapshot.IsPreview(track.DurationMs, duration.TotalSeconds);
-        if (!preview && !TrialSnapshot.IsFull(track.DurationMs, duration.TotalSeconds)) return;
-        _trialObserved = true;
+        if (_player.CurrentTrack is not { } track ||
+            !TrialSnapshot.TryObserve(ref _trialObserved, TrialMode(track.Source), track, _activeSource,
+                pos, duration, out bool preview)) return;
         if (preview || CurrentTrial() != null) _ = RecordTrialAsync(track, TrialKey(track), !preview);
     }
 
@@ -192,8 +189,8 @@ public sealed partial class PureTuneBridge
         if (p["qqTrialReminder"] != null)
             _settings.QqTrialReminder = Math.Clamp(GetInt(p, "qqTrialReminder"), 0, 2);
         if (p["recheckTrialAccess"] != null) _settings.RecheckTrialAccess = GetBool(p, "recheckTrialAccess");
-        if (_settings.NeteaseTrialReminder == 0) _trials.Remove(MusicSource.Netease);
-        if (_settings.QqTrialReminder == 0) _trials.Remove(MusicSource.QQ);
+        // 提醒范围只决定展示和复查。账号更换、主动清除或过期才移除记录。
+        ObserveTrial(_player.Position, _player.Duration);
         ScheduleTrialChecks();
         NotifyTrial();
     }

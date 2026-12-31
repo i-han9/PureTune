@@ -36,7 +36,7 @@ public partial class App : Application
             return;
         }
 
-        DiagnosticLogger.Info("App", $"PureTune v1.4.0 (WebView2 GPU Engine) Startup | OS={Environment.OSVersion} | .NET={Environment.Version}");
+        DiagnosticLogger.Info("App", $"PureTune v1.4.1 (WebView2 GPU Engine) Startup | OS={Environment.OSVersion} | .NET={Environment.Version}");
         try { SetCurrentProcessExplicitAppUserModelID(SmtcService.AppUserModelId); } catch { }
         try { SmtcService.EnsurePlayerShortcut(); } catch { }
 
@@ -95,7 +95,7 @@ public partial class App : Application
             if (File.Exists(CrashLogPath) && new FileInfo(CrashLogPath).Length > 512 * 1024)
                 File.Delete(CrashLogPath);
 
-            var text = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [v1.4.0] {source}{Environment.NewLine}" +
+            var text = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [v1.4.1] {source}{Environment.NewLine}" +
                        $"{ex?.ToString() ?? "(no exception object)"}{Environment.NewLine}" +
                        new string('-', 60) + Environment.NewLine;
             File.AppendAllText(CrashLogPath, text);

@@ -29,6 +29,15 @@ foreach (var source in new[] { MusicSource.QQ, MusicSource.Netease })
         "关闭提醒和非当前平台时不触发资料补查");
     Check(TrialSnapshot.InScope(1, source, source) && TrialSnapshot.InScope(2, source, other),
         "本平台与全局模式允许补查");
+    var track = new TrackItem { Id = 42, Source = source, DurationMs = 180000 };
+    bool observed = false;
+    bool Try(int mode) => TrialSnapshot.TryObserve(ref observed, mode, track, source,
+        TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(30), out var preview) && preview;
+    Check(!Try(0) && !observed && Try(1) && !Try(1), "试听中开启只触发一次");
+    var sessionKey = TrialSnapshot.KeyFor(track, 1, 2);
+    Check(sessionKey == TrialSnapshot.KeyFor(track, source == MusicSource.QQ ? 1 : 3,
+        source == MusicSource.Netease ? 2 : 4) && sessionKey != TrialSnapshot.KeyFor(track, 3, 4),
+        "快照只受本平台登录版本影响");
     var now = DateTimeOffset.UtcNow;
     var key = new PlaybackCacheKey(source, 42, AudioQuality.Standard, 1);
     var snap = new TrialSnapshot(key, "user1", new TrackItem { Id = 42, Source = source }, now);
@@ -83,6 +92,10 @@ using (var qq = new QQMusicApiClient(new Fake(async () =>
     Check(!await old && !qq.HasCheckedMembership, "上一个账号的非会员响应不得覆盖新登录");
     info["NewIconInfo"] = new { iconlist = new[] { new { Helptxt = "绿钻" } } };
     Check(await qq.LoadProfileAsync() && qq.HasCheckedMembership && qq.IsVip, "新资料确认会员");
+    info["NewIconInfo"] = new { iconlist = Array.Empty<object>() };
+    Check(qq.SaveCookieString("qm_keyst=mock3;uin=333333") && !qq.IsVip && !qq.HasCheckedMembership,
+        "付费切换到新账号时会员状态应立即失效");
+    Check(await qq.LoadProfileAsync() && qq.HasCheckedMembership && !qq.IsVip, "新账号确认为非会员");
     qq.ClearCookie();
     Check(!qq.HasCheckedMembership, "退出清空");
 }
