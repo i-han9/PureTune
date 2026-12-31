@@ -4,6 +4,18 @@ namespace CloudLitePlayer.Services;
 
 internal static class LyricTools
 {
+    // QQ 在本地用负数区分平台。搜索回退得到的哈希不能当作 songID。
+    internal static long QqId(long id, bool synthetic) =>
+        synthetic || id == long.MinValue ? 0 : Math.Abs(id);
+
+    internal static async Task<List<LyricLine>> PreferLocalAsync(List<LyricLine> local,
+        LyricMatch? saved, Func<LyricMatch, Task<List<LyricLine>>> read)
+    {
+        if (local.Count != 0 || saved == null) return local;
+        try { return await read(saved); }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); return []; }
+    }
+
     internal static string? Key(TrackItem track)
     {
         if (track.Source == MusicSource.QQ && !string.IsNullOrWhiteSpace(track.ExternalId))

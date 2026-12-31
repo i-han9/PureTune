@@ -48,6 +48,23 @@ public sealed class ImageCacheService : IDisposable
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CloudLitePlayer", "covers");
     private const string EmbeddedPrefix = "embedded:";
 
+    /// <summary>兼容旧版本保存在磁盘缓存里的 embedded:&lt;SHA256&gt; 封面键。</summary>
+    internal static byte[]? TryReadEmbeddedCoverBytes(string hashOrKey)
+    {
+        if (string.IsNullOrWhiteSpace(hashOrKey)) return null;
+        try
+        {
+            string key = hashOrKey.StartsWith(EmbeddedPrefix, StringComparison.Ordinal)
+                ? hashOrKey
+                : EmbeddedPrefix + hashOrKey;
+            string file = Path.Combine(CoverDirectory, $"{HashKey(key)}.jpg");
+            if (File.Exists(file))
+                return File.ReadAllBytes(file);
+        }
+        catch { }
+        return null;
+    }
+
     /// <summary>把本地音频内嵌封面写入磁盘缓存，返回可直接当作 CoverUrl 使用的键。</summary>
     internal static string CacheEmbeddedCover(byte[]? bytes)
     {

@@ -37,7 +37,8 @@ Task<List<TrackItem>> Search(string query, int limit, CancellationToken ct)
     return Task.FromResult<List<TrackItem>>([
         new() { Id = 9, Name = "Test (Live)", Artists = "Alpha", DurationMs = 30000 },
         new() { Id = 10, Name = "Test", Artists = "Alpha", DurationMs = 42000 },
-        new() { Id = 11, Name = "Test", Artists = "Alpha", DurationMs = 30100 }]);
+        new() { Id = 11, Name = "Test", Artists = "Alpha", DurationMs = 30100 },
+        new() { Id = 12, Name = "Other", Artists = "Alpha", DurationMs = 30000 }]);
 }
 
 Task<List<LyricLine>> Fetch(long id, CancellationToken ct)
@@ -47,7 +48,14 @@ Task<List<LyricLine>> Fetch(long id, CancellationToken ct)
 }
 
 await LyricTools.LocalAsync(song, [], false, Fetch, Search, default);
-await LyricTools.LocalAsync(song, original, true, Fetch, Search, default);
+var sidecar = await LyricTools.LocalAsync(song, original, true, Fetch, Search, default);
+Check(sidecar.Single() == original.Single() && sidecar[0].Text == "A", "exact sidecar retained");
+var synthetic = new LyricMatch(MusicSource.QQ, -123, "mid", "test", "artist", true);
+var restored = System.Text.Json.JsonSerializer.Deserialize<LyricMatch>(
+    System.Text.Json.JsonSerializer.Serialize(synthetic))!;
+Check(LyricTools.QqId(restored.Id, restored.IsSyntheticQqId) == 0 && LyricTools.QqId(-123, false) == 123, "QQ lookup IDs");
+Check(await LyricTools.PreferLocalAsync(original, restored, _ => Fetch(0, default)) == original, "local before saved");
+Check(await LyricTools.PreferLocalAsync([], restored, _ => Fetch(11, default)) == original, "saved without local");
 Check(queries == 0, "offline by default, prefer sidecar");
 var result = await LyricTools.LocalAsync(song, [], true, Fetch, Search, default);
 Check(queries == 1 && result == original, "opt-in matching");

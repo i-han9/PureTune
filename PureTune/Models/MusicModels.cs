@@ -396,7 +396,7 @@ public class UserProfile
     public string VipDisplayLabel => IsSvip ? "黑胶 SVIP" : (VipType > 0 ? "黑胶 VIP" : string.Empty);
 }
 
-public sealed record LyricMatch(MusicSource Source, long Id, string ExternalId, string Name, string Artists);
+public sealed record LyricMatch(MusicSource Source, long Id, string ExternalId, string Name, string Artists, bool IsSyntheticQqId = false);
 
 public sealed class LyricWord
 {

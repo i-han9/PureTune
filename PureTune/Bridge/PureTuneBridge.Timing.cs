@@ -15,18 +15,20 @@ public sealed partial class PureTuneBridge
         _settings.GlobalLyricOffsetSteps, _settings.SongLyricOffsetSteps.GetValueOrDefault(LyricTools.Key(track) ?? ""));
 
     private Task<List<LyricLine>> FetchVersionAsync(LyricMatch version) =>
-        version.Source == MusicSource.QQ ? _qq.GetLyricsAsync(version.ExternalId, version.Id)
+        version.Source == MusicSource.QQ ? _qq.GetLyricsAsync(version.ExternalId, LyricTools.QqId(version.Id, version.IsSyntheticQqId))
             : _netease.GetLyricsAsync(version.Id);
 
-    private async Task<List<LyricLine>> DefaultLyricsAsync(TrackItem track, bool online)
+    private async Task<List<LyricLine>> DefaultLyricsAsync(TrackItem track, bool online, LyricMatch? saved = null)
     {
+        List<LyricLine> local = track.Source == MusicSource.Local
+            ? await Task.Run(() => LocalMusicService.TryLoadLocalLyrics(track.ExternalId, track.DurationMs))
+            : [];
+        var preferred = await LyricTools.PreferLocalAsync(local, saved, FetchVersionAsync);
+        if (preferred.Count != 0) return preferred;
         if (track.Source == MusicSource.Local)
-        {
-            string path = Path.ChangeExtension(track.ExternalId, ".lrc");
-            if (File.Exists(path)) return LrcParser.Parse(await File.ReadAllTextAsync(path), null);
-            return await LyricTools.LocalAsync(track, [], online, _netease.GetLyricsAsync, _netease.SearchSongsAsync, default);
-        }
-        if (track.Source == MusicSource.QQ) return await _qq.GetLyricsAsync(track.ExternalId, track.Id);
+            return await LyricTools.LocalAsync(track, local, online, _netease.GetLyricsAsync, _netease.SearchSongsAsync, default);
+        if (track.Source == MusicSource.QQ)
+            return await _qq.GetLyricsAsync(track.ExternalId, LyricTools.QqId(track.Id, track.IsSyntheticQqId));
         return await _netease.GetLyricsAsync(track.CloudSongId > 0 ? track.CloudSongId : track.Id);
     }
 
@@ -54,7 +56,7 @@ public sealed partial class PureTuneBridge
                 var t = DeserializeTrack(p["candidate"]?.AsObject());
                 if (t == null || t.Source == MusicSource.Local || key == "" || LyricTools.Key(t) == null)
                     throw new InvalidOperationException("无法识别歌曲");
-                candidate = new LyricMatch(t.Source, t.Id, t.ExternalId, t.Name, t.Artists);
+                candidate = new LyricMatch(t.Source, t.Id, t.ExternalId, t.Name, t.Artists, t.IsSyntheticQqId);
             }
             if (action == "local")
             {
