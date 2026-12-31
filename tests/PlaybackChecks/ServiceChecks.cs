@@ -49,6 +49,7 @@ internal static class ServiceChecks
         SeekDuringOpen(paused: false);
         SeekDuringOpen(paused: true);
         SeekDuringPositioning();
+        SeekOnPreload();
         SeekBeforeOpenAndAfterAttach();
         PendingIntentAndCancel();
         RetryEndsWithoutUrl();
@@ -284,6 +285,25 @@ internal static class ServiceChecks
             Check(service.IsPlaying == !paused && Paused(engine) == paused, "early seeking preserves the latest pause intent");
         }
         finally { release.Set(); Bass.Creating = null; }
+    }
+
+    private static void SeekOnPreload()
+    {
+        using var service = new AudioPlayerService();
+        var track = Track(229);
+        var engine = Engine(service);
+        Need(Wait(engine.PreloadNextAsync(track, "warm", true, CancellationToken.None)), "warm seek preload");
+        var hot = Handle(engine, "_nextHandle");
+        bool beforeMix = false;
+        Bass.Seeking = h => beforeMix = h == hot && !Bass.Attached.ContainsKey(h);
+        try
+        {
+            Check(Wait(engine.PlayAsync(track, "warm", true, null, true, CancellationToken.None,
+                latestPosition: () => TimeSpan.FromSeconds(37))) && Handle(engine) == hot &&
+                beforeMix && Bass.SeekRequests.GetValueOrDefault(hot) == 370,
+                "preloaded stream seeks on the same handle before mixer attachment");
+        }
+        finally { Bass.Seeking = null; }
     }
 
     private static void SeekDuringPositioning()

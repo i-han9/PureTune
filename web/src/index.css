@@ -144,22 +144,42 @@ html, body, #root {
 }
 .cover-thumb { border-radius: 7px; outline: 1px solid var(--cover-edge); outline-offset: -1px; }
 
-/* Crisp custom capsule scrollbar */
+/* Crisp macOS-style auto-hiding capsule scrollbar */
+@property --sb-alpha {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.page-scroll,
+.overflow-y-auto,
+.overflow-auto {
+  --sb-alpha: 0;
+  transition: --sb-alpha 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.page-scroll[data-scrolling="true"],
+.overflow-y-auto[data-scrolling="true"],
+.overflow-auto[data-scrolling="true"] {
+  --sb-alpha: 1;
+  transition: --sb-alpha 120ms ease-out;
+}
+
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--scroll-thumb);
+  background: color-mix(in srgb, var(--scroll-thumb) calc(var(--sb-alpha) * 100%), transparent);
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: content-box;
-  transition: background 180ms ease;
 }
-::-webkit-scrollbar-thumb:hover {
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
   background: var(--scroll-thumb-hover);
   border: 1.5px solid transparent;
   background-clip: content-box;

@@ -1207,58 +1207,43 @@ public sealed class BassGaplessEngine : IDisposable
             }
         }
 
-        // 快路径：命中已预热的 Next 解码流（0ms 热切换）
-        if (startPosition == null)
-        {
-            int hitHandle = 0;
-            double hitDur = 0;
-            int oldCur = 0;
-            int staleNext;
-            lock (_lock)
-            {
-                staleNext = DetachInvalidPreloadLocked();
-                if (!ct.IsCancellationRequested && !_disposed && isValid?.Invoke() != false &&
-                    _nextHandle != 0 && SameTrack(_nextTrack, track) && _nextUrl == url)
-                {
-                    hitHandle = _nextHandle;
-                    hitDur = _nextDurationSec;
-                    bool hitLocal = _nextIsLocalFile;
-                    double? hitGain = replayGainDb ?? _nextReplayGainDb;
-                    double? hitPeak = replayGainDb.HasValue ? replayPeak : _nextReplayPeak;
-                    string? hitSource = replayGainDb.HasValue ? "官方" : _nextReplaySource;
-                    _nextHandle = 0;
-                    _nextTrack = null;
-                    _nextDurationSec = 0;
-                    _nextUrl = null;
-                    _nextIsValid = null;
-                    _nextIsLocalFile = false;
-                    _nextReplayGainDb = null;
-                    _nextReplayPeak = null;
-                    _nextReplaySource = null;
-
-                    oldCur = _currentHandle;
-                    AttachAsCurrentLocked(hitHandle, track, hitDur, hitLocal, _playWhenReady, playbackGeneration,
-                        hitGain, hitPeak, hitSource, hitLocal ? url : null);
-                }
-            }
-
-            if (staleNext != 0) Bass.StreamFree(staleNext);
-            if (hitHandle != 0)
-            {
-                if (oldCur != 0)
-                    FreeChannelDetached(oldCur);
-                DiagnosticLogger.Info("BASS", $"Hot-swapped preloaded track: {track.Name}");
-                return true;
-            }
-        }
-
+        // 预热只省略开流，接入混音器以前仍需读取期间最新的定位请求。
         int newHandle = 0;
         double newDur = 0;
+        string? gainSource = replayGainDb.HasValue ? "官方" : null;
+        int staleNext;
+        lock (_lock)
+        {
+            staleNext = DetachInvalidPreloadLocked();
+            if (startPosition == null && !ct.IsCancellationRequested && !_disposed &&
+                isValid?.Invoke() != false && _nextHandle != 0 && SameTrack(_nextTrack, track) && _nextUrl == url)
+            {
+                newHandle = _nextHandle;
+                newDur = _nextDurationSec;
+                isLocalFile = _nextIsLocalFile;
+                if (!replayGainDb.HasValue)
+                {
+                    replayGainDb = _nextReplayGainDb;
+                    replayPeak = _nextReplayPeak;
+                    gainSource = _nextReplaySource;
+                }
+                _nextHandle = 0;
+                _nextTrack = null;
+                _nextDurationSec = 0;
+                _nextUrl = null;
+                _nextIsValid = null;
+                _nextIsLocalFile = false;
+                _nextReplayGainDb = null;
+                _nextReplayPeak = null;
+                _nextReplaySource = null;
+            }
+        }
+        if (staleNext != 0) Bass.StreamFree(staleNext);
         Errors err = Errors.OK;
 
         try
         {
-            await Task.Run(() =>
+            if (newHandle == 0) await Task.Run(() =>
             {
                 if (ct.IsCancellationRequested || _disposed) return;
                 newHandle = CreateDecodeStream(track, url, isLocalFile, out newDur, out err);
@@ -1326,7 +1311,7 @@ public sealed class BassGaplessEngine : IDisposable
                     _nextIsLocalFile = false;
                 }
                 AttachAsCurrentLocked(newHandle, track, newDur, isLocalFile, _playWhenReady, playbackGeneration,
-                    replayGainDb, replayPeak, replayGainDb.HasValue ? "官方" : null, isLocalFile ? url : null);
+                    replayGainDb, replayPeak, gainSource, isLocalFile ? url : null);
                 committed = true;
             }
         }

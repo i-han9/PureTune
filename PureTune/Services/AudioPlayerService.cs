@@ -410,7 +410,7 @@ public class AudioPlayerService : IDisposable
         PlaybackOrderChanged?.Invoke();
     }
 
-    public void SetQueueAndSelect(IEnumerable<TrackItem> tracks, TrackItem selected, long likedPlaylistId = 0)
+    public void SetQueueAndSelect(IEnumerable<TrackItem> tracks, TrackItem selected, long likedPlaylistId = 0, bool preserveOrder = false)
     {
         var replacement = tracks.ToList();
         LikedPlaylistId = selected.Source switch
@@ -425,7 +425,7 @@ public class AudioPlayerService : IDisposable
         _currentIndex = _queue.FindIndex(t => SameQueueTrack(t, selected));
         if (_currentIndex < 0 && _queue.Count > 0)
             _currentIndex = 0;
-        if (Mode == PlayMode.Shuffle && _queue.Count > 1)
+        if (!preserveOrder && Mode == PlayMode.Shuffle && _queue.Count > 1)
             ApplyShuffleOrderLocked();
         DiscardResumePositionForOtherTrack(CurrentTrack);
         InvalidatePreload();
@@ -503,6 +503,35 @@ public class AudioPlayerService : IDisposable
             InvalidatePreload();
             PlaybackOrderChanged?.Invoke();
         }
+    }
+
+    /// <summary>将队列中的一行拖动到目标索引，保持当前播放位置并刷新下一首预载。</summary>
+    public bool MoveQueuedTrack(int from, int to)
+    {
+        if (from == to || (uint)from >= (uint)_queue.Count || (uint)to >= (uint)_queue.Count) return false;
+        var track = _queue[from];
+        _queue.RemoveAt(from);
+        _queue.Insert(to, track);
+        if (_currentIndex == from) _currentIndex = to;
+        else if (from < _currentIndex && _currentIndex <= to) _currentIndex--;
+        else if (to <= _currentIndex && _currentIndex < from) _currentIndex++;
+
+        if (Mode != PlayMode.Shuffle) _originalQueue = [.. _queue];
+        InvalidatePreload();
+        PlaybackOrderChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>清空整个待播队列并停止播放。</summary>
+    public void ClearQueue()
+    {
+        foreach (var track in _queue) track.IsPlaying = false;
+        _queue = [];
+        _originalQueue = [];
+        _currentIndex = -1;
+        LikedPlaylistId = 0;
+        StopImmediatelyForSwitch();
+        PlaybackOrderChanged?.Invoke();
     }
 
     /// <summary>将指定曲目插入到当前播放曲目的紧后一位（下一首播放），并清除旧的无缝预加载流。</summary>
