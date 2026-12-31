@@ -18,6 +18,9 @@ await Check("只有空地址", _ => empty, Failure.CopyrightOrUnavailable);
 await Check("单曲服务异常", _ => new { id = 7, code = 503 }, Failure.NetworkOrPolicyError);
 await Check("限流优先", _ => new { id = 7, code = 429, trial.freeTrialInfo }, Failure.RateLimitedOrRisk);
 await Check("平台限流", _ => new { id = 7, code = 429 }, Failure.RateLimitedOrRisk);
+await Check("毫秒试听", _ => new { id = 7, code = 200, freeTrialInfo = new { start = 15000, end = 45000 } }, Failure.VipRequired, 30);
+await Check("未列出的拒绝码", _ => new { id = 7, code = 451 }, Failure.NetworkOrPolicyError);
+await Check("明确返回零码", _ => new { id = 7, code = 0 }, Failure.NetworkOrPolicyError);
 await Check("试听", _ => trial, Failure.VipRequired, 30);
 await Check("损坏的时段", _ => new { id = 7, freeTrialInfo = new { start = 15, end = 0 } },
     Failure.VipRequired);

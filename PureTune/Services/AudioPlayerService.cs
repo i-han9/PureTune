@@ -39,8 +39,9 @@ public class AudioPlayerService : IDisposable
     private double _lastObservedPosSec = -1;
     private long _lastPosAdvanceTickMs;
     private bool _reconnectSignaledForCurrentStall;
-    private (MusicSource Source, long Id, TimeSpan Position)? _resumePoint;
-    private long _resumeRevision;
+    // 开流线程只读不可变快照，队列和播放意图仍由 Dispatcher 管理。
+    private sealed record ResumePoint(MusicSource Source, long Id, TimeSpan Position);
+    private volatile ResumePoint? _resumePoint;
 
     public TrackItem? CurrentTrack => (_currentIndex >= 0 && _currentIndex < _queue.Count) ? _queue[_currentIndex] : null;
     public IReadOnlyList<TrackItem> Queue => _queue;
@@ -122,14 +123,12 @@ public class AudioPlayerService : IDisposable
 
     private void RememberResumePosition(TrackItem track, TimeSpan position)
     {
-        _resumePoint = (track.Source, track.Id, position < TimeSpan.Zero ? TimeSpan.Zero : position);
-        ++_resumeRevision;
+        _resumePoint = new(track.Source, track.Id, position < TimeSpan.Zero ? TimeSpan.Zero : position);
     }
 
     private void ClearResumePosition()
     {
         _resumePoint = null;
-        ++_resumeRevision;
         _pendingSeekTarget = null;
     }
 
@@ -143,7 +142,7 @@ public class AudioPlayerService : IDisposable
     {
         get
         {
-            var d = _engine.Duration;
+            var d = CurrentTrack is { } track && _engine.HasLoadedTrack(track) ? _engine.Duration : TimeSpan.Zero;
             return d > TimeSpan.Zero ? d : TimeSpan.FromMilliseconds(CurrentTrack?.DurationMs ?? 0);
         }
     }
@@ -411,7 +410,7 @@ public class AudioPlayerService : IDisposable
         PlaybackOrderChanged?.Invoke();
     }
 
-    public void SetQueueAndSelect(IEnumerable<TrackItem> tracks, TrackItem selected, long likedPlaylistId = 0)
+    public void SetQueueAndSelect(IEnumerable<TrackItem> tracks, TrackItem selected, long likedPlaylistId = 0, bool preserveOrder = false)
     {
         var replacement = tracks.ToList();
         LikedPlaylistId = selected.Source switch
@@ -426,7 +425,7 @@ public class AudioPlayerService : IDisposable
         _currentIndex = _queue.FindIndex(t => SameQueueTrack(t, selected));
         if (_currentIndex < 0 && _queue.Count > 0)
             _currentIndex = 0;
-        if (Mode == PlayMode.Shuffle && _queue.Count > 1)
+        if (!preserveOrder && Mode == PlayMode.Shuffle && _queue.Count > 1)
             ApplyShuffleOrderLocked();
         DiscardResumePositionForOtherTrack(CurrentTrack);
         InvalidatePreload();
@@ -504,6 +503,35 @@ public class AudioPlayerService : IDisposable
             InvalidatePreload();
             PlaybackOrderChanged?.Invoke();
         }
+    }
+
+    /// <summary>将队列中的一行拖动到目标索引，保持当前播放位置并刷新下一首预载。</summary>
+    public bool MoveQueuedTrack(int from, int to)
+    {
+        if (from == to || (uint)from >= (uint)_queue.Count || (uint)to >= (uint)_queue.Count) return false;
+        var track = _queue[from];
+        _queue.RemoveAt(from);
+        _queue.Insert(to, track);
+        if (_currentIndex == from) _currentIndex = to;
+        else if (from < _currentIndex && _currentIndex <= to) _currentIndex--;
+        else if (to <= _currentIndex && _currentIndex < from) _currentIndex++;
+
+        if (Mode != PlayMode.Shuffle) _originalQueue = [.. _queue];
+        InvalidatePreload();
+        PlaybackOrderChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>清空整个待播队列并停止播放。</summary>
+    public void ClearQueue()
+    {
+        foreach (var track in _queue) track.IsPlaying = false;
+        _queue = [];
+        _originalQueue = [];
+        _currentIndex = -1;
+        LikedPlaylistId = 0;
+        StopImmediatelyForSwitch();
+        PlaybackOrderChanged?.Invoke();
     }
 
     /// <summary>将指定曲目插入到当前播放曲目的紧后一位（下一首播放），并清除旧的无缝预加载流。</summary>
@@ -665,7 +693,8 @@ public class AudioPlayerService : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         CancelFadeOut();
         DiscardResumePositionForOtherTrack(track);
-        startPosition ??= GetResumePosition(track);
+        // 取链或缓冲期间的手动定位优先于调用方较早捕获的恢复位置。
+        startPosition = GetResumePosition(track) ?? startPosition;
         if (startPosition is { } resumePosition) RememberResumePosition(track, resumePosition);
         _pendingSeekTarget = startPosition;
         _seekHoldUntil = startPosition.HasValue ? DateTime.UtcNow.AddMilliseconds(12500) : DateTime.MinValue;
@@ -725,20 +754,33 @@ public class AudioPlayerService : IDisposable
     private async Task<bool> AttachAsync(TrackItem track, string url, bool isLocalFile, TimeSpan? position, int fadeInMs,
         Func<bool>? isValid, long generation, CancellationToken ct, double? replayGainDb = null, double? replayPeak = null)
     {
-        long resumeRevision = _resumeRevision;
+        var applied = _resumePoint;
+        TimeSpan? LatestPosition()
+        {
+            var point = _resumePoint;
+            if (point == null || point.Source != track.Source || point.Id != track.Id) return position;
+            applied = point;
+            return point.Position;
+        }
         bool Valid() => generation == Interlocked.Read(ref _playbackGeneration) && isValid?.Invoke() != false;
         bool ok;
         try
         {
             // 直接在 Dispatcher 上启动，令引擎登记初始意图；等待原生开流后仍回到 UI 消费结果。
-            ok = await _engine.PlayAsync(track, url, isLocalFile, position, _playWhenReady, ct, Valid, generation, replayGainDb, replayPeak);
+            ok = await _engine.PlayAsync(track, url, isLocalFile, LatestPosition(), _playWhenReady, ct, Valid, generation,
+                replayGainDb, replayPeak, LatestPosition);
         }
         catch (OperationCanceledException) { ok = false; }
         if (generation != _playbackGeneration) return false;
 
         _pendingGeneration = 0;
-        // 取消的半开连接可能仍保留旧句柄；只有本次开流持有的断点才可被消费。
-        if (resumeRevision == _resumeRevision && (ok || _engine.HasLoadedTrack(track))) ClearResumePosition();
+        // 原生接入和 Dispatcher 恢复之间仍可能有最后一次拖动。失败或取消不能消费新断点。
+        if (ok && !ct.IsCancellationRequested && _engine.HasLoadedTrack(track))
+        {
+            if (!ReferenceEquals(applied, _resumePoint) && GetResumePosition(track) is { } latest)
+                _engine.Seek(latest);
+            ClearResumePosition();
+        }
         IsPlaying = _engine.HasLoadedTrack(track) && _engine.IsPlaying;
         if (IsPlaying) _timer.Start(); else _timer.Stop();
         PlayStateChanged?.Invoke(IsPlaying);
@@ -936,7 +978,8 @@ public class AudioPlayerService : IDisposable
             RememberResumePosition(CurrentTrack, position);
         _pendingSeekTarget = position;
         _seekHoldUntil = DateTime.UtcNow.AddMilliseconds(900);
-        _engine.Seek(position);
+        if (_pendingGeneration == 0 && _engine.HasLoadedTrack(CurrentTrack))
+            _engine.Seek(position);
         PositionUpdated?.Invoke(position, Duration);
     }
 

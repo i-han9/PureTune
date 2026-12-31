@@ -27,6 +27,8 @@ public sealed class QQMusicApiClient : IDisposable
     private readonly HttpClient _http;
     private readonly bool _persistStateEnabled;
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private long _loginGeneration;
+    private long _profileRequest;
     private const long RefreshIntervalSeconds = 12 * 3600;
     private static readonly TimeSpan RefreshFailureCooldown = TimeSpan.FromMinutes(3);
     private string _uin = "0";
@@ -126,35 +128,23 @@ public sealed class QQMusicApiClient : IDisposable
     {
         try
         {
-            if (!File.Exists(ProfilePath))
+            if (!HasCookie || !File.Exists(ProfilePath))
                 return;
             using var doc = JsonDocument.Parse(File.ReadAllText(ProfilePath));
             var root = doc.RootElement;
+            var currentIdentity = NormalizeUin(_uin);
+            var cachedIdentity = NormalizeUin(GetString(root, "uin"));
+            if (currentIdentity != "0" && cachedIdentity != "0" &&
+                (!string.Equals(currentIdentity, cachedIdentity, StringComparison.Ordinal) ||
+                 (root.TryGetProperty("loginType", out var cachedLt) && cachedLt.TryGetInt32(out var clt) && clt is 1 or 2 && clt != _loginType)))
+            {
+                return;
+            }
             _nickname = GetString(root, "nick");
             _avatarUrl = NormalizeImageUrl(GetString(root, "avatar"));
             _encryptedUin = GetString(root, "encUin");
             _isVip = root.TryGetProperty("isVip", out var v) && v.ValueKind == JsonValueKind.True;
             _vipLabel = GetString(root, "vipLabel");
-            if (root.TryGetProperty("loginType", out var lt) && lt.TryGetInt32(out var ltVal) && ltVal is 1 or 2)
-                _loginType = ltVal;
-            var uin = GetString(root, "uin");
-            if ((string.IsNullOrEmpty(_uin) || _uin == "0") && !string.IsNullOrEmpty(uin))
-                _uin = uin;
-            var refreshKey = GetString(root, "refreshKey");
-            if (string.IsNullOrEmpty(_refreshKey) && !string.IsNullOrEmpty(refreshKey))
-                _refreshKey = refreshKey;
-            var refreshToken = GetString(root, "refreshToken");
-            if (string.IsNullOrEmpty(_refreshToken) && !string.IsNullOrEmpty(refreshToken))
-                _refreshToken = refreshToken;
-            var openId = GetString(root, "openId");
-            if (string.IsNullOrEmpty(_openId) && !string.IsNullOrEmpty(openId))
-                _openId = openId;
-            var unionId = GetString(root, "unionId");
-            if (string.IsNullOrEmpty(_unionId) && !string.IsNullOrEmpty(unionId))
-                _unionId = unionId;
-            var createTime = GetLong(root, "musickeyCreateTime");
-            if (_musickeyCreateTime <= 0 && createTime > 0)
-                _musickeyCreateTime = createTime;
             // 清理旧版本误把微信 19 位 wxuin 拼进 QQ 头像链接的无效缓存
             if (_loginType == 1 && _avatarUrl.Contains("q1.qlogo.cn", StringComparison.OrdinalIgnoreCase))
                 _avatarUrl = string.Empty;
@@ -201,8 +191,15 @@ public sealed class QQMusicApiClient : IDisposable
         if (!HasCookie)
             return false;
 
+        long generation = Interlocked.Read(ref _loginGeneration);
+        long reqSeq = Interlocked.Increment(ref _profileRequest);
+        bool StillCurrent() => generation == Interlocked.Read(ref _loginGeneration) &&
+                               reqSeq == Interlocked.Read(ref _profileRequest) && HasCookie;
+
         if (!isRetry)
             await TryRefreshSessionAsync(force: false, ct);
+        if (!StillCurrent())
+            return false;
 
         bool sawUnauth = false;
 
@@ -211,6 +208,7 @@ public sealed class QQMusicApiClient : IDisposable
         {
             using var hpDoc = await PostPublicAsync("music.UnifiedHomepage.UnifiedHomepageSrv", "GetHomepageHeader",
                 new Dictionary<string, object?>(), ct);
+            if (!StillCurrent()) return false;
 
             int hpCode = GetInt(hpDoc.RootElement, "req_1", "code");
             if (IsUnauthenticatedCode(hpCode))
@@ -234,12 +232,25 @@ public sealed class QQMusicApiClient : IDisposable
                         _encryptedUin = encUin;
                 }
 
+                // 平台明确返回会员图标列表（包括空列表）时先重置旧 VIP 标记，避免过期会员残留
+                bool hasVipIcons = (TryPath(info, out var modernIcons, "NewIconInfo", "iconlist") &&
+                                    modernIcons.ValueKind == JsonValueKind.Array) ||
+                                   (TryPath(info, out var legacyIcons, "Icons") &&
+                                    legacyIcons.ValueKind == JsonValueKind.Array);
+                if (hasVipIcons)
+                {
+                    _isVip = false;
+                    _vipLabel = string.Empty;
+                }
+
                 ParseVipFromHomepageInfo(info);
             }
         }
         catch
         {
         }
+
+        if (!StillCurrent()) return false;
 
         // 2) 兜底一：UserInfo.userInfoServer.GetLoginUserInfo（微信/QQ 均支持，补齐昵称与头像）
         if (string.IsNullOrEmpty(_nickname) || string.IsNullOrEmpty(_avatarUrl))
@@ -483,7 +494,7 @@ public sealed class QQMusicApiClient : IDisposable
                 return;
             var raw = File.ReadAllText(CookiePath).Trim();
             if (raw.Length > 0)
-                ApplyCookieString(raw);
+                ApplyCookieString(raw, fromDisk: true);
         }
         catch { }
     }
@@ -491,7 +502,7 @@ public sealed class QQMusicApiClient : IDisposable
     /// <summary>把浏览器里复制的 Cookie 整串存下来（形如 "uin=123; qqmusic_key=...; qm_keyst=..."）。</summary>
     public bool SaveCookieString(string raw)
     {
-        if (!ApplyCookieString(raw))
+        if (!ApplyCookieString(raw, fromDisk: false))
             return false;
 
         if (_persistStateEnabled)
@@ -592,15 +603,21 @@ public sealed class QQMusicApiClient : IDisposable
     /// <summary>退出 QQ 音乐登录：清掉内存与磁盘上的 Cookie。</summary>
     public void ClearCookie()
     {
+        ResetAccountState(deleteDiskFiles: true);
+    }
+
+    private void ResetAccountState(bool deleteDiskFiles)
+    {
+        Interlocked.Increment(ref _loginGeneration);
+        Interlocked.Increment(ref _profileRequest);
         try
         {
-            var cookies = _cookies.GetCookies(new Uri("https://u.y.qq.com"));
-            foreach (Cookie c in cookies)
+            foreach (Cookie c in _cookies.GetAllCookies())
                 c.Expired = true;
         }
         catch { }
 
-        if (_persistStateEnabled)
+        if (deleteDiskFiles && _persistStateEnabled)
         {
             try
             {
@@ -637,8 +654,10 @@ public sealed class QQMusicApiClient : IDisposable
         }
     }
 
-    private bool ApplyCookieString(string raw)
+    private bool ApplyCookieString(string raw, bool fromDisk = false)
     {
+        // 先在独立容器校验整串，无效输入保留原账号，换号成功则彻底清理旧昵称/头像/会员标记/续期凭据
+        var candidate = new CookieContainer();
         bool hasKey = false;
         foreach (var part in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
@@ -652,52 +671,31 @@ public sealed class QQMusicApiClient : IDisposable
 
             try
             {
-                _cookies.Add(new Cookie(name, value, "/", ".qq.com"));
+                candidate.Add(new Cookie(name, value, "/", ".qq.com"));
             }
             catch
             {
-                // 非法 cookie 字符（换行、逗号等）直接跳过，别让整串失效
                 continue;
             }
 
             if (name is "qqmusic_key" or "qm_keyst" or "qqmusic_playback_key")
                 hasKey = true;
-            if (name == "wxuin")
-            {
-                _uin = value;
-                _loginType = 1;
-            }
-            else if (name == "uin")
-            {
-                _uin = value;
-            }
-            else if (name == "refresh_key")
-            {
-                _refreshKey = value;
-            }
-            else if (name is "psrf_qqrefresh_token" or "refresh_token")
-            {
-                _refreshToken = value;
-            }
-            else if (name is "wxopenid" or "psrf_qqopenid" or "openid")
-            {
-                _openId = value;
-            }
-            else if (name is "wxunionid" or "psrf_qqunionid" or "unionid")
-            {
-                _unionId = value;
-            }
-            else if (name is "psrf_musickey_createtime" or "musickey_createtime")
-            {
-                if (long.TryParse(value, out var ts) && ts > 0)
-                    _musickeyCreateTime = ts;
-            }
         }
 
-        if (string.IsNullOrEmpty(_refreshKey) && !string.IsNullOrEmpty(_refreshToken))
-            _refreshKey = _refreshToken;
+        if (!hasKey) return false;
+        if (!fromDisk) ResetAccountState(deleteDiskFiles: false);
 
-        return hasKey;
+        foreach (Cookie c in candidate.GetAllCookies())
+        {
+            try { _cookies.Add(new Cookie(c.Name, c.Value, "/", ".qq.com")); }
+            catch { }
+        }
+
+        var wxUin = ReadCookie("wxuin", MusicuUrl);
+        _loginType = string.IsNullOrEmpty(wxUin) ? 2 : 1;
+        _uin = NormalizeUin(wxUin ?? ReadCookie("uin", MusicuUrl) ?? "0");
+        SyncCredentialsFromCookies();
+        return true;
     }
 
     private bool NeedsScheduledRefresh()
@@ -725,10 +723,11 @@ public sealed class QQMusicApiClient : IDisposable
         if (DateTime.UtcNow - _lastRefreshFailureUtc < RefreshFailureCooldown)
             return false;
 
+        long generation = Interlocked.Read(ref _loginGeneration);
         await _refreshGate.WaitAsync(ct);
         try
         {
-            if (!HasCookie)
+            if (!HasCookie || generation != Interlocked.Read(ref _loginGeneration))
                 return false;
             // 若刚刚已有并发请求成功续期，直接复用新票据，避免重复消耗一次性 refresh_key
             if (DateTime.UtcNow - _lastRefreshSuccessUtc < TimeSpan.FromMinutes(1))
@@ -791,6 +790,8 @@ public sealed class QQMusicApiClient : IDisposable
             };
 
             using var doc = await PostJsonAsync(body, ct);
+            if (generation != Interlocked.Read(ref _loginGeneration) || !HasCookie)
+                return false;
             if (!TryPath(doc.RootElement, out var req1, "req_1"))
             {
                 _lastRefreshFailureUtc = DateTime.UtcNow;
@@ -2047,20 +2048,7 @@ public sealed class QQMusicApiClient : IDisposable
     {
         try
         {
-            var tempDir = AppSettingsService.ActiveAudioTempCacheDir;
-            Directory.CreateDirectory(tempDir);
-
-            var threshold = DateTime.UtcNow - TimeSpan.FromMinutes(30);
-            foreach (var old in Directory.GetFiles(tempDir, "stream_*"))
-            {
-                try
-                {
-                    if (File.GetLastWriteTimeUtc(old) < threshold)
-                        File.Delete(old);
-                }
-                catch { }
-            }
-
+            var tempDir = StreamTempStore.Prepare(AppSettingsService.ActiveAudioTempCacheDir, MusicSource.QQ);
             string ext = ".mp3";
             if (url.Contains(".flac", StringComparison.OrdinalIgnoreCase)) ext = ".flac";
             else if (url.Contains(".ogg", StringComparison.OrdinalIgnoreCase)) ext = ".ogg";
@@ -2084,7 +2072,7 @@ public sealed class QQMusicApiClient : IDisposable
             {
                 try
                 {
-                    var filePath = Path.Combine(tempDir, $"stream_{Math.Abs(songId)}_{Environment.TickCount64}{ext}");
+                    var filePath = Path.Combine(tempDir, $"stream_{songId}_{Guid.NewGuid():N}{ext}");
                     using var req = new HttpRequestMessage(HttpMethod.Get, candidateUrl);
                     req.Headers.Referrer = new Uri("https://y.qq.com/");
                     using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -2093,10 +2081,27 @@ public sealed class QQMusicApiClient : IDisposable
                         DiagnosticLogger.Info("QQDownload", $"HTTP {(int)resp.StatusCode} for {candidateUrl.Split('?')[0]}");
                         continue;
                     }
-                    await using var fs = File.Create(filePath);
-                    await resp.Content.CopyToAsync(fs, ct);
-                    if (fs.Length > 1024)
+                    bool created = false, completed = false;
+                    try
+                    {
+                        await using (var fs = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            created = true;
+                            await resp.Content.CopyToAsync(fs, ct);
+                            if (fs.Length <= 1024) continue;
+                        }
+                        ct.ThrowIfCancellationRequested();
+                        completed = true;
                         return filePath;
+                    }
+                    finally
+                    {
+                        if (created && !completed)
+                        {
+                            try { File.Delete(filePath); }
+                            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                        }
+                    }
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
@@ -2315,7 +2320,7 @@ public sealed class QQMusicApiClient : IDisposable
                 throw new InvalidOperationException($"QQ 音乐歌单读取失败（code {code}）");
             }
 
-            if (total == 0 && TryPath(doc.RootElement, out var totalEl, "req_1", "data", "total_song_num")
+            if (total == 0 && TryField(doc.RootElement, out var totalEl, "req_1", "data", "total_song_num")
                 && totalEl.ValueKind == JsonValueKind.Number
                 && totalEl.TryGetInt32(out var totalValue))
                 total = totalValue;
@@ -2527,31 +2532,50 @@ public sealed class QQMusicApiClient : IDisposable
         return false;
     }
 
+    /// <summary>按 songMid 反查 QQ 音乐真实正数 songId（用于兜底合成 ID 曲目的红心/歌单写入）。</summary>
+    public async Task<long> ResolveSongIdAsync(string songMid, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(songMid))
+            return 0;
+        try
+        {
+            using var doc = await PostPublicAsync("music.pf_song_detail_svr", "get_song_detail_yqq",
+                new Dictionary<string, object?> { ["song_mid"] = songMid.Trim(), ["song_id"] = 0 }, ct);
+            if (TryPath(doc.RootElement, out var ti, "req_1", "data", "track_info"))
+                return GetLong(ti, "id");
+        }
+        catch { }
+        return 0;
+    }
+
     /// <summary>收藏/取消收藏单曲到"我喜欢"（QQ 的私有写接口，会真实修改账号数据）。</summary>
     public Task<bool> SetSongLikedAsync(long songId, int songType, bool liked, CancellationToken ct = default)
-        => ModifyPlaylistTrackAsync(dirId: 201, tid: 0, songId: songId, songType: songType, add: liked, ct: ct);
+        => ModifyPlaylistTrackAsync(dirId: 201, tid: 0, songId: songId, songType: songType, add: liked, isRetry: false, ct: ct);
 
     /// <summary>将单曲添加到 QQ 音乐自建歌单。</summary>
     public Task<bool> AddTrackToPlaylistAsync(int dirId, long tid, long songId, int songType = 0, CancellationToken ct = default)
-        => ModifyPlaylistTrackAsync(dirId, tid, songId, songType, add: true, ct: ct);
+        => ModifyPlaylistTrackAsync(dirId, tid, songId, songType, add: true, isRetry: false, ct: ct);
 
     /// <summary>从 QQ 音乐自建歌单中移除单曲。</summary>
     public Task<bool> RemoveTrackFromPlaylistAsync(int dirId, long tid, long songId, int songType = 0, CancellationToken ct = default)
-        => ModifyPlaylistTrackAsync(dirId, tid, songId, songType, add: false, ct: ct);
+        => ModifyPlaylistTrackAsync(dirId, tid, songId, songType, add: false, isRetry: false, ct: ct);
 
-    private async Task<bool> ModifyPlaylistTrackAsync(int dirId, long tid, long songId, int songType, bool add, CancellationToken ct)
+    private async Task<bool> ModifyPlaylistTrackAsync(int dirId, long tid, long songId, int songType, bool add, bool isRetry, CancellationToken ct)
     {
-        if (!HasCookie || songId <= 0 || (dirId <= 0 && tid <= 0))
+        // 本地为区分网易云/QQ 将 QQ 的 songId 与 tid 存为负数；调用 QQ 服务端写接口前必须还原为正数
+        long realSongId = Math.Abs(songId);
+        long realTid = dirId == 201 ? 0 : Math.Abs(tid);
+        if (!HasCookie || realSongId <= 0 || (dirId <= 0 && realTid <= 0))
             return false;
 
         var param = new Dictionary<string, object?>
         {
             ["dirId"] = dirId,
-            ["tid"] = dirId == 201 ? 0 : tid,
+            ["tid"] = realTid,
             ["bFmtUtf8"] = true,
             ["v_songInfo"] = new[]
             {
-                new Dictionary<string, object?> { ["songId"] = songId, ["songType"] = songType }
+                new Dictionary<string, object?> { ["songId"] = realSongId, ["songType"] = songType }
             }
         };
 
@@ -2561,6 +2585,9 @@ public sealed class QQMusicApiClient : IDisposable
                 add ? "AddSonglist" : "DelSonglist", param, ct);
 
             int code = GetInt(doc.RootElement, "req_1", "code");
+            if (!isRetry && IsUnauthenticatedCode(code) && await TryRefreshSessionAsync(force: true, ct))
+                return await ModifyPlaylistTrackAsync(dirId, realTid, realSongId, songType, add, isRetry: true, ct);
+
             int retCode = 0;
             if (doc.RootElement.TryGetProperty("req_1", out var req) &&
                 req.TryGetProperty("data", out var data) &&
@@ -2570,10 +2597,16 @@ public sealed class QQMusicApiClient : IDisposable
                 retCode = rcValue;
             }
 
+            if (code != 0 || retCode != 0)
+            {
+                DiagnosticLogger.Warn("QQPlaylistWrite", $"{(add ? "Add" : "Del")} failed: dirId={dirId}, tid={realTid}, songId={realSongId}, code={code}, retCode={retCode}");
+            }
+
             return code == 0 && retCode == 0;
         }
-        catch
+        catch (Exception ex)
         {
+            DiagnosticLogger.Warn("QQPlaylistWrite", $"{(add ? "Add" : "Del")} exception: {ex.Message}");
             return false;
         }
     }
@@ -3255,8 +3288,12 @@ public sealed class QQMusicApiClient : IDisposable
         }
     }
 
-    /// <summary>按路径取嵌套对象，取不到返回 false。</summary>
-    private static bool TryPath(JsonElement root, out JsonElement value, params string[] path)
+    /// <summary>按路径取嵌套对象或数组，取不到返回 false。</summary>
+    private static bool TryPath(JsonElement root, out JsonElement value, params string[] path) =>
+        TryField(root, out value, path) && value.ValueKind is JsonValueKind.Object or JsonValueKind.Array;
+
+    /// <summary>按路径取任意 JSON 字段（包含数字、字符串、布尔等原始值）。</summary>
+    private static bool TryField(JsonElement root, out JsonElement value, params string[] path)
     {
         value = root;
         foreach (var key in path)
@@ -3265,7 +3302,7 @@ public sealed class QQMusicApiClient : IDisposable
                 return false;
         }
 
-        return value.ValueKind is JsonValueKind.Object or JsonValueKind.Array;
+        return true;
     }
 
     /// <summary>取嵌套对象里的字符串（外层对象 → 内层字段）。</summary>
