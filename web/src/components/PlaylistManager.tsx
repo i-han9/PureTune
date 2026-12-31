@@ -50,7 +50,7 @@ export function PlaylistManager({track,from,activeSource,notify,close,onChange,o
     onClick={()=>{if(!busy) close();}} onKeyDown={e=>{e.stopPropagation(); if (e.key === 'Escape' && !busy) close();}}>
     <section role="dialog" aria-label="管理歌单" className="glass-panel w-[400px] max-h-[80vh] overflow-auto rounded-[22px] p-5 shadow-2xl text-sm bg-[var(--bg-modal)]"
       onClick={e=>e.stopPropagation()}>
-      <header className="flex justify-between mb-4"><b className="truncate">{track ? (from?'移动或移除 · ':'收藏 · ')+track.name : '新建 / 本机歌单'}</b>
+      <header className="flex justify-between mb-4"><b className="truncate">{track ? (from?'复制或移除 · ':'收藏 · ')+track.name : '新建 / 本机歌单'}</b>
         <button className="shrink-0" onClick={close} disabled={busy}>关闭</button></header>
       {error && <p role="alert">{error}</p>}
       {busy ? <p>正在确认歌单状态…</p> : confirm ? <>
@@ -69,7 +69,7 @@ export function PlaylistManager({track,from,activeSource,notify,close,onChange,o
         {from && original < 0 ? <p>暂时无法确认歌单归属，请刷新后再试。</p> : <>
           {from && <button className="mb-3 text-[var(--accent)]" onClick={()=>ask({action:'edit',from:original,to:-1,
             question:'确认从「'+from.name+'」移除这首歌？'+options[original].kind})}>从「{from.name}」移除</button>}
-          <p className="text-xs text-[var(--text-secondary)] mb-2">{from ? '移动至同类歌单。跨平台请使用收藏。' :
+          <p className="text-xs text-[var(--text-secondary)] mb-2">{from ? '复制后保留原曲。需要移除时，请单独确认。' :
             track ? '仅本机附加的歌曲保留原音源，不写入平台。' : '本机歌单可混合不同平台和本地音乐。'}</p>
           {!options.length && <p>暂无可用歌单</p>}
           {options.map((t,i) => {
@@ -77,7 +77,7 @@ export function PlaylistManager({track,from,activeSource,notify,close,onChange,o
             if (from && (i === original || native(t) !== native(options[original]))) return null;
             return <div key={i} className="flex gap-3 items-center hover:bg-[var(--bg-hover)] rounded-lg p-2">
               <button className="flex-1 text-left truncate" onClick={()=>track ? ask({action:'edit',from:original,to:i,
-                question:(from?'确认移动到':'确认收藏到')+'「'+pl.name+'」？'+platform(pl.source)+' · '+t.kind}) : onOpen(pl)}>
+                question:(from?'确认复制到':'确认收藏到')+'「'+pl.name+'」？'+platform(pl.source)+' · '+t.kind}) : onOpen(pl)}>
                 {pl.name}<span className="block text-xs text-[var(--text-secondary)]">
                 {platform(pl.source)} · {t.kind} · {pl.trackCount} 首</span>
               </button>

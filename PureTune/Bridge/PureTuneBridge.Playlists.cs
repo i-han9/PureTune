@@ -9,6 +9,17 @@ public sealed partial class PureTuneBridge
 {
     private readonly DevicePlaylistStore _deviceLists = new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CloudLitePlayer", "playlists-local"));
+    private readonly PlaylistSessionGate _playlistSession = new();
+    private readonly PlaylistCreation _playlistCreation = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, PlaylistCacheRevision> _playlistRevisions = new();
+    private PlaylistCacheRevision Revision(string key) => _playlistRevisions.GetOrAdd(key, _ => new());
+
+    private void SavePlaylistSnapshot(string key, long version, List<TrackItem> tracks)
+    {
+        var revision = Revision(key);
+        _ = Task.Run(() => revision.Write(version, () => LocalCacheService.SavePlaylistTracks(key, tracks)));
+    }
+
     private bool _playlistEditing;
     private sealed record EditTarget(PlaylistItem Item, string? Owner, string? LocalKey);
     private sealed record EditSelection(string Token, TrackItem? Track, List<EditTarget> Targets, string? Qq, string? Netease);
@@ -22,7 +33,7 @@ public sealed partial class PureTuneBridge
     };
 
     private Task<List<PlaylistItem>> OwnedAsync(MusicSource source) => source == MusicSource.QQ
-        ? _qq.GetUserPlaylistsAsync() : _netease.GetUserPlaylistsAsync(_netease.CurrentUser.UserId);
+        ? _qq.GetEditLibraryAsync() : _netease.GetUserPlaylistsAsync(_netease.CurrentUser.UserId, requireComplete: true);
 
     private static PlaylistItem DeviceList(DevicePlaylistStore.Entry e) => new()
     {
@@ -65,9 +76,10 @@ public sealed partial class PureTuneBridge
     private void RefreshEditedPlaylist(PlaylistItem list, List<TrackItem> tracks)
     {
         var cache = MakePlaylistCacheKey(list.Source, list.Id, list.ExternalId, list.ExternalKind);
+        var version = Revision(cache).Advance();
         _playlistTrackCache[cache] = (tracks, DateTime.UtcNow);
         list.TrackCount = tracks.Count;
-        _ = Task.Run(() => LocalCacheService.SavePlaylistTracks(cache, tracks));
+        SavePlaylistSnapshot(cache, version, tracks);
         PostEvent("playlist.refreshed", BuildPlaylistPayload(list.Source, list.Id, list.ExternalId,
             list.ExternalKind, list.Name, list.CreatorName, tracks));
     }
@@ -99,14 +111,17 @@ public sealed partial class PureTuneBridge
                 var owner = source == MusicSource.QQ ? selection.Qq : selection.Netease;
                 if (owner == null || owner != PlaylistOwner(source) || source.ToString() != GetStr(p, "source"))
                     throw new InvalidOperationException("请先登录并核对目标平台");
-                long id = source == MusicSource.QQ ? await _qq.CreatePlaylistAsync(name) : await _netease.CreatePlaylistAsync(name);
-                if (id <= 0 || owner != PlaylistOwner(source)) return "未能确认创建结果，请刷新后查看";
-                var lists = await OwnedAsync(source);
-                if (owner != PlaylistOwner(source)) return "账号已变更，请重新加载";
-                if (source == MusicSource.QQ) _qqPlaylists = lists;
-                else _neteasePlaylists = lists;
-                PushLibraryUpdated();
-                return "平台已收到新建请求，请核对歌单列表";
+                return await _playlistCreation.CreateAsync(source, owner, name,
+                    () => !_disposed && owner == PlaylistOwner(source),
+                    () => OwnedAsync(source),
+                    async () => source == MusicSource.QQ
+                        ? await _qq.CreatePlaylistAsync(name) : await _netease.CreatePlaylistAsync(name),
+                    lists =>
+                    {
+                        if (source == MusicSource.QQ) _qqPlaylists = lists;
+                        else _neteasePlaylists = lists;
+                        PushLibraryUpdated();
+                    });
             }
             if (action == "delete" && from?.Item.Source == MusicSource.Local)
             {
@@ -143,6 +158,7 @@ public sealed partial class PureTuneBridge
             if (from != null && !Contains(from)) return "原歌单已变更";
             if (to != null && (!_deviceLists.Change(to.LocalKey!, song, true) || !Contains(to)))
                 return "目标已有这首歌或未能确认保存，原歌单已保留";
+            if (to != null && from != null) return "已复制到目标歌单，原歌单已保留";
             if (from != null && !_deviceLists.Change(from.LocalKey!, song, false))
                 return "请重新打开歌单核对结果";
             return "已更新本机歌单内容";

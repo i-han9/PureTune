@@ -835,44 +835,66 @@ public class NeteaseApiClient : IDisposable
 
     #region Playlists, Daily Recommend & Search
 
-    public async Task<List<PlaylistItem>> GetUserPlaylistsAsync(long userId, CancellationToken ct = default)
+    public async Task<List<PlaylistItem>> GetUserPlaylistsAsync(long userId, CancellationToken ct = default, bool requireComplete = false)
     {
         var list = new List<PlaylistItem>();
-        using var doc = await PostWeApiAsync("/weapi/user/playlist", new
+        var seen = new HashSet<long>();
+        while (true)
         {
-            uid = userId,
-            limit = 100,
-            offset = 0,
-            includeVideo = true
-        }, ct);
-
-        if (doc.RootElement.TryGetProperty("playlist", out var arr) && arr.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in arr.EnumerateArray())
+            int start = list.Count;
+            using var doc = await PostWeApiAsync("/weapi/user/playlist", new
             {
-                long creatorId = 0;
-                string creatorName = "";
-                if (item.TryGetProperty("creator", out var creator) && creator.ValueKind == JsonValueKind.Object)
+                uid = userId,
+                limit = 100,
+                offset = list.Count,
+                includeVideo = true
+            }, ct);
+
+            if (requireComplete && (ReadInt(doc.RootElement, "code") != 200 ||
+                !doc.RootElement.TryGetProperty("playlist", out var items) || items.ValueKind != JsonValueKind.Array ||
+                (doc.RootElement.TryGetProperty("more", out var more) && more.ValueKind is not (JsonValueKind.True or JsonValueKind.False))))
+                throw new InvalidDataException("无法确认完整自建歌单列表，请在平台核对");
+            if (doc.RootElement.TryGetProperty("playlist", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in arr.EnumerateArray())
                 {
-                    creatorId = creator.TryGetProperty("userId", out var cid) ? cid.GetInt64() : 0;
-                    creatorName = creator.TryGetProperty("nickname", out var cn) ? cn.GetString() ?? "" : "";
+                    long creatorId = 0;
+                    string creatorName = "";
+                    if (item.TryGetProperty("creator", out var creator) && creator.ValueKind == JsonValueKind.Object)
+                    {
+                        creatorId = creator.TryGetProperty("userId", out var cid) ? cid.GetInt64() : 0;
+                        creatorName = creator.TryGetProperty("nickname", out var cn) ? cn.GetString() ?? "" : "";
+                    }
+
+                    if (requireComplete && creatorId <= 0)
+                        throw new InvalidDataException("无法核实歌单创建者");
+                    list.Add(new PlaylistItem
+                    {
+                        Id = item.TryGetProperty("id", out var id) ? id.GetInt64() : 0,
+                        Name = item.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
+                        CoverUrl = EnsureHttps(item.TryGetProperty("coverImgUrl", out var cov) ? cov.GetString() ?? "" : ""),
+                        TrackCount = item.TryGetProperty("trackCount", out var tc) ? tc.GetInt32() : 0,
+                        CreatorName = creatorName,
+                        Description = item.TryGetProperty("description", out var desc) ? desc.GetString() ?? "" : "",
+                        IsMine = creatorId == userId,
+                        IsLikedPlaylist = item.TryGetProperty("specialType", out _) ? ReadLongFlexible(item, "specialType") == 5 : null
+                    });
                 }
-
-                list.Add(new PlaylistItem
-                {
-                    Id = item.TryGetProperty("id", out var id) ? id.GetInt64() : 0,
-                    Name = item.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
-                    CoverUrl = EnsureHttps(item.TryGetProperty("coverImgUrl", out var cov) ? cov.GetString() ?? "" : ""),
-                    TrackCount = item.TryGetProperty("trackCount", out var tc) ? tc.GetInt32() : 0,
-                    CreatorName = creatorName,
-                    Description = item.TryGetProperty("description", out var desc) ? desc.GetString() ?? "" : "",
-                    IsMine = creatorId == userId,
-                    IsLikedPlaylist = item.TryGetProperty("specialType", out _) ? ReadLongFlexible(item, "specialType") == 5 : null
-                });
             }
-        }
 
-        return list;
+            if (!requireComplete) return list;
+            for (int i = start; i < list.Count; i++)
+            {
+                var row = list[i];
+                if (row.Id <= 0 || !seen.Add(row.Id) || string.IsNullOrWhiteSpace(row.Name))
+                    throw new InvalidDataException("无法核对网易云歌单分页");
+            }
+            bool hasMore = doc.RootElement.TryGetProperty("more", out var moreFlag)
+                ? moreFlag.GetBoolean() : list.Count - start >= 100;
+            if (!hasMore) return list;
+            if (list.Count == start || list.Count >= 10000)
+                throw new InvalidDataException("未能完整加载网易云歌单");
+        }
     }
 
     public async Task<List<PlaylistItem>> GetPersonalizedPlaylistsAsync(int limit = 14, CancellationToken ct = default)
@@ -2366,7 +2388,10 @@ public class NeteaseApiClient : IDisposable
 
     public readonly record struct SongUrlResolution(string? Url, string? Level, long Size,
         SongUrlFailureReason FailureReason = SongUrlFailureReason.None,
-        double? ReplayGainDb = null, double? ReplayPeak = null);
+        double? ReplayGainDb = null, double? ReplayPeak = null)
+    {
+        public int? PreviewSeconds { get; init; }
+    }
 
     public async Task<(string? Url, string? Level, long Size)> GetSongUrlAsync(long songId, AudioQuality quality, CancellationToken ct = default)
     {
@@ -2482,7 +2507,6 @@ public class NeteaseApiClient : IDisposable
             _ => 999000
         };
         var encodeType = requestedBitrate >= 999000 ? "flac" : "mp3";
-        var sawUnavailable = false;
         var sawNetworkError = false;
         var sawPolicyRejected = false;
 
@@ -2496,22 +2520,20 @@ public class NeteaseApiClient : IDisposable
                 using var document = useEapi
                     ? await PostEApiAsync("/api/song/enhance/player/url/v1", payload, ct)
                     : await PostWeApiAsync("/weapi/song/enhance/player/url/v1", payload, ct);
-                var result = ExtractSongUrl(document.RootElement, songId, out var locked, out var itemCode, out var policyRejected);
+                var result = ExtractSongUrl(document.RootElement, songId, out var previewSeconds, out var policyRejected);
                 // A preview means this song is locked; changing tiers cannot unlock it.
-                if (locked)
+                if (previewSeconds.HasValue)
                 {
                     DiagnosticLogger.Warn("AudioUrl", $"Song locked/preview-only songId={songId} loggedIn={CurrentUser.IsLoggedIn}");
-                    return new(null, null, 0, SongUrlFailureReason.VipRequired);
+                    return new(null, null, 0, SongUrlFailureReason.VipRequired)
+                    { PreviewSeconds = previewSeconds > 0 ? previewSeconds : null };
                 }
                 if (!string.IsNullOrEmpty(result.Url)) return new(result.Url, result.Level, result.Size, ReplayGainDb: result.ReplayGainDb, ReplayPeak: result.ReplayPeak);
                 if (policyRejected) sawPolicyRejected = true;
-                else if (itemCode == 404 || itemCode == 0 || itemCode == 200) sawUnavailable = true;
             }
             catch (Exception error) when (CanTryAnotherSongEndpoint(error, ct))
             {
-                if (error is ServiceException { Code: 404 } or HttpRequestException { StatusCode: HttpStatusCode.NotFound })
-                    sawUnavailable = true;
-                else
+                if (error is not (ServiceException { Code: 404 } or HttpRequestException { StatusCode: HttpStatusCode.NotFound }))
                     sawNetworkError = true;
             }
         }
@@ -2526,32 +2548,27 @@ public class NeteaseApiClient : IDisposable
                 {
                     ids = $"[{songId}]", br = bitrate
                 }, ct);
-                var result = ExtractSongUrl(document.RootElement, songId, out var locked, out var itemCode, out var policyRejected);
-                if (locked)
+                var result = ExtractSongUrl(document.RootElement, songId, out var previewSeconds, out var policyRejected);
+                if (previewSeconds.HasValue)
                 {
                     DiagnosticLogger.Warn("AudioUrl", $"Song locked/preview-only songId={songId} loggedIn={CurrentUser.IsLoggedIn}");
-                    return new(null, null, 0, SongUrlFailureReason.VipRequired);
+                    return new(null, null, 0, SongUrlFailureReason.VipRequired)
+                    { PreviewSeconds = previewSeconds > 0 ? previewSeconds : null };
                 }
                 if (!string.IsNullOrEmpty(result.Url)) return new(result.Url, result.Level, result.Size, ReplayGainDb: result.ReplayGainDb, ReplayPeak: result.ReplayPeak);
                 if (policyRejected) sawPolicyRejected = true;
-                else if (itemCode == 404 || itemCode == 0 || itemCode == 200) sawUnavailable = true;
             }
             catch (Exception error) when (CanTryAnotherSongEndpoint(error, ct))
             {
-                if (error is ServiceException { Code: 404 } or HttpRequestException { StatusCode: HttpStatusCode.NotFound })
-                    sawUnavailable = true;
-                else
+                if (error is not (ServiceException { Code: 404 } or HttpRequestException { StatusCode: HttpStatusCode.NotFound }))
                     sawNetworkError = true;
             }
         }
 
-        var failure = sawPolicyRejected
+        // 先收到空地址、随后服务异常时，不误报版权下架。
+        var failure = sawPolicyRejected || sawNetworkError
             ? SongUrlFailureReason.NetworkOrPolicyError
-            : sawUnavailable
-                ? SongUrlFailureReason.CopyrightOrUnavailable
-                : sawNetworkError
-                    ? SongUrlFailureReason.NetworkOrPolicyError
-                    : SongUrlFailureReason.CopyrightOrUnavailable;
+            : SongUrlFailureReason.CopyrightOrUnavailable;
         DiagnosticLogger.Warn("AudioUrl", $"Song URL unavailable songId={songId} reason={failure}");
         return new(null, null, 0, failure);
     }
@@ -2572,24 +2589,16 @@ public class NeteaseApiClient : IDisposable
         var completed = false;
         try
         {
-            var tempDir = AppSettingsService.ActiveAudioTempCacheDir;
-            Directory.CreateDirectory(tempDir);
-            var threshold = DateTime.UtcNow - TimeSpan.FromMinutes(30);
-            foreach (var old in Directory.GetFiles(tempDir, "stream_*"))
-            {
-                try
-                {
-                    if (File.GetLastWriteTimeUtc(old) < threshold) File.Delete(old);
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-            }
-
+            var tempDir = StreamTempStore.Prepare(AppSettingsService.ActiveAudioTempCacheDir, MusicSource.Netease);
             var extension = Path.GetExtension(uri.AbsolutePath).ToLowerInvariant();
             if (extension is not (".flac" or ".m4a")) extension = ".mp3";
-            filePath = Path.Combine(tempDir, $"stream_{songId}_{Guid.NewGuid():N}{extension}");
+            var target = Path.Combine(tempDir, $"stream_{songId}_{Guid.NewGuid():N}{extension}");
             using var response = await _audioPolicy.GetAsync(_audioHttp, uri, ct);
-            await using (var file = File.Create(filePath))
+            await using (var file = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                filePath = target;
                 await response.Content.CopyToAsync(file, ct);
+            }
             ct.ThrowIfCancellationRequested();
             completed = true;
             return filePath;
@@ -2611,10 +2620,9 @@ public class NeteaseApiClient : IDisposable
     }
 
     private static (string? Url, string? Level, long Size, double? ReplayGainDb, double? ReplayPeak) ExtractSongUrl(JsonElement root, long songId,
-        out bool locked, out int itemCode, out bool policyRejected)
+        out int? previewSeconds, out bool policyRejected)
     {
-        locked = false;
-        itemCode = 0;
+        previewSeconds = null;
         policyRejected = false;
         if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
         {
@@ -2623,16 +2631,22 @@ public class NeteaseApiClient : IDisposable
                 if (item.ValueKind != JsonValueKind.Object) continue;
                 if (item.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out var returnedId) && returnedId != songId)
                     continue;
-                if (item.TryGetProperty("freeTrialInfo", out var trial) && trial.ValueKind != JsonValueKind.Null)
-                {
-                    locked = true;
-                    return (null, null, 0, null, null);
-                }
-                itemCode = ReadInt(item, "code");
+                int itemCode = ReadInt(item, "code");
                 if (itemCode != 0 && itemCode != 200)
                 {
-                    if (itemCode is 405 or 429 or 460 or 461 or 462 or 480 or 481 or 8821) throw new ServiceException(itemCode);
+                    if (itemCode is 405 or 429 or 460 or 461 or 462 or 480 or 481 or 8821 or 500 or 501 or 502 or 503 or 504)
+                        throw new ServiceException(itemCode);
                     continue;
+                }
+                if (item.TryGetProperty("freeTrialInfo", out var trial) && trial.ValueKind != JsonValueKind.Null)
+                {
+                    previewSeconds = 0;
+                    if (trial.ValueKind == JsonValueKind.Object &&
+                        trial.TryGetProperty("start", out var from) && from.ValueKind == JsonValueKind.Number &&
+                        trial.TryGetProperty("end", out var to) && to.ValueKind == JsonValueKind.Number &&
+                        from.TryGetInt32(out int start) && to.TryGetInt32(out int end) && start >= 0 && end > start)
+                        previewSeconds = end - start;
+                    return (null, null, 0, null, null);
                 }
                 var bitrate = ReadInt(item, "br");
                 var url = item.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
@@ -2817,26 +2831,13 @@ public class NeteaseApiClient : IDisposable
                 cp = false
             }, ct);
 
-            string? lrc = null;
-            string? tlyric = null;
-            string? romalrc = null;
-            string? yrc = null;
-            string? ytlrc = null;
-            string? yromalrc = null;
-            if (doc.RootElement.TryGetProperty("lrc", out var lrcObj) && lrcObj.TryGetProperty("lyric", out var lEl))
-                lrc = lEl.GetString();
-            if (doc.RootElement.TryGetProperty("tlyric", out var tObj) && tObj.TryGetProperty("lyric", out var tEl))
-                tlyric = tEl.GetString();
-            if (doc.RootElement.TryGetProperty("romalrc", out var rObj) && rObj.TryGetProperty("lyric", out var rEl))
-                romalrc = rEl.GetString();
-            if (doc.RootElement.TryGetProperty("yrc", out var yObj) && yObj.TryGetProperty("lyric", out var yEl))
-                yrc = yEl.GetString();
-            if (doc.RootElement.TryGetProperty("ytlrc", out var ytObj) && ytObj.TryGetProperty("lyric", out var ytEl))
-                ytlrc = ytEl.GetString();
-            if (doc.RootElement.TryGetProperty("yromalrc", out var yrObj) && yrObj.TryGetProperty("lyric", out var yrEl))
-                yromalrc = yrEl.GetString();
+            string? Read(string key) =>
+                doc.RootElement.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.Object &&
+                item.TryGetProperty("lyric", out var text) && text.ValueKind == JsonValueKind.String
+                    ? text.GetString() : null;
 
-            return LrcParser.Parse(lrc, tlyric, romalrc, yrc, ytlrc, yromalrc);
+            return LrcParser.ParseNetease(Read("lrc"), Read("tlyric"), Read("romalrc"),
+                Read("yrc"), Read("ytlrc"), Read("yromalrc"));
         }
         catch (Exception error) when (CanIgnoreEndpointError(error, ct))
         {

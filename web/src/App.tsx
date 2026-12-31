@@ -192,6 +192,7 @@ type TrackPage = {
   canRemove?: boolean;
   removeLabel?: string;
   playlistId?: number;
+  playlistExternalId?: string;
   playlistExternalKind?: number;
   playlistSource?: MusicSource;
   isLikedPlaylist?: boolean;
@@ -288,8 +289,9 @@ async function loadPage(route: RouteView, source: MusicSource): Promise<PageData
       coverUrl: data.coverUrl || pl.coverUrl,
       tracks: data.tracks || [],
       canRemove: Boolean(data.isMine),
-      removeLabel: '移动或移除歌曲',
+      removeLabel: '复制或移除歌曲',
       playlistId: data.id || pl.id,
+      playlistExternalId: data.externalId || pl.externalId,
       playlistExternalKind: data.externalKind ?? pl.externalKind,
       playlistSource: data.source || pl.source,
       isLikedPlaylist: Boolean(pl.isLikedPlaylist || (pl.source === 'QQ' && pl.isMine && pl.externalKind === 201)),
@@ -473,7 +475,7 @@ export default function App() {
   const [failed, setFailed] = useState<{key: string; message: string} | null>(null);
   const [retry, setRetry] = useState(0);
   const accountScope = JSON.stringify([accounts.netease.isLoggedIn, accounts.netease.userId,
-    accounts.qq.isLoggedIn, accounts.qq.nickname, accounts.qq.avatarUrl]);
+    accounts.qq.isLoggedIn, accounts.qq.accountKey ?? accounts.qq.nickname, accounts.qq.avatarUrl]);
   const key = JSON.stringify([accountScope, activeSource, routeIdentity(route)]);
   const dataKey = JSON.stringify([accountScope, activeSource, dataIdentity(route)]);
   const page = pages.get(dataKey);
@@ -741,6 +743,7 @@ export default function App() {
   useEffect(() => {
     if (previousAccount.current === accountScope) return;
     previousAccount.current = accountScope;
+    closeManager();
     pending.current.clear();
     sentQueue.current = null;
     scrollMemory.current.clear();
@@ -1060,6 +1063,7 @@ export default function App() {
           coverUrl: route.playlist.coverUrl,
           tracks: [],
           playlistId: route.playlist.id,
+          playlistExternalId: route.playlist.externalId,
           playlistExternalKind: route.playlist.externalKind,
           playlistSource: route.playlist.source,
           isLikedPlaylist: Boolean(
@@ -1099,6 +1103,8 @@ export default function App() {
       {/* Sidebar Drawer */}
       <Sidebar
         expanded={sidebarOpen}
+        hoverExpandEnabled={Boolean(settings.hoverExpandSidebar)}
+        suppressHover={lyricsOpen || settingsOpen || audioOpen || queueOpen || Boolean(collectTrack) || whatsNewOpen}
         searchRequest={searchRequest}
         onToggleExpanded={(next) => {
           if (sidebarGuideOpen) dismissSidebarGuide();
@@ -2058,6 +2064,32 @@ export default function App() {
         currentTrack={player.track}
         onClose={() => setQueueOpen(false)}
         onPlayTrack={(t) => handlePlayTrack(t)}
+        onReorderQueue={async (from, to) => {
+          setQueueTracks((prev) => {
+            if (from < 0 || to < 0 || from >= prev.length || to >= prev.length || from === to) return prev;
+            const next = [...prev];
+            const [item] = next.splice(from, 1);
+            next.splice(to, 0, item);
+            return next;
+          });
+          try {
+            const res = await rpc<{ ok: boolean; queue?: TrackItem[] }>('player.reorderQueue', { from, to });
+            if (res.queue) setQueueTracks(res.queue);
+          } catch {}
+        }}
+        onRemoveTrack={async (t) => {
+          try {
+            const res = await rpc<{ ok: boolean; queue?: TrackItem[] }>('player.removeFromQueue', { track: t });
+            if (res.queue) setQueueTracks(res.queue);
+          } catch {}
+        }}
+        onClearQueue={async () => {
+          try {
+            await rpc('player.clearQueue');
+            setQueueTracks([]);
+            setLyrics([]);
+          } catch {}
+        }}
         onOpenArtist={(artist) => {
           if (lyricsOpen) {
             if (resizingWindow.current) return;
@@ -2125,6 +2157,10 @@ export default function App() {
         <PlaylistManager key={accountScope} track={collectTrack} from={editSource} activeSource={activeSource}
           close={closeManager} notify={showToast}
           onChange={deleted => {
+            for (const k of pending.current.keys()) {
+              if (JSON.parse(k)[2].startsWith('["playlist",')) pending.current.delete(k);
+            }
+            if (route.kind === 'playlist') setRetry(n => n + 1);
             sentQueue.current = null;
             setPages(prev => new Map([...prev].filter(([,page]) => !page.list?.playlistSource)));
             if (route.kind === 'playlist' && deleted && route.playlist.externalId === deleted) goBack();

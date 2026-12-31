@@ -135,28 +135,39 @@ const TrackRow = React.memo(function TrackRow({
             </span>
           )}
         </div>
-        <div className="song-meta truncate max-w-full text-left" onDoubleClick={e => e.stopPropagation()}>
+        <div className="song-meta truncate max-w-full text-left">
           {artistsOf(track).map((artist, i) => (
             <React.Fragment key={i}>
               {i > 0 && ' / '}
-              <button className="hover:text-[var(--text-primary)] transition-colors cursor-pointer disabled:cursor-default disabled:hover:text-[var(--text-secondary)]"
-                disabled={artist.source === 'Local'} onClick={e => { e.stopPropagation(); onOpenArtist(artist); }}>
-                {artist.name}
-              </button>
+              {artist.source === 'Local' ? (
+                <span>{artist.name}</span>
+              ) : (
+                <button
+                  className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                  onClick={e => { e.stopPropagation(); onOpenArtist(artist); }}
+                  onDoubleClick={e => e.stopPropagation()}
+                >
+                  {artist.name}
+                </button>
+              )}
             </React.Fragment>
           ))}
         </div>
       </div>
 
       {/* Album */}
-      <div className="song-meta min-w-0 pr-2" onDoubleClick={e => e.stopPropagation()}>
-        <button
-          disabled={track.source === 'Local' || (!track.albumId && !track.externalAlbumId)}
-          onClick={e => { e.stopPropagation(); onOpenAlbum(track); }}
-          className="hover:text-[var(--text-primary)] transition-colors truncate max-w-full block text-left cursor-pointer disabled:cursor-default disabled:hover:text-[var(--text-secondary)]"
-        >
-          {track.album}
-        </button>
+      <div className="song-meta min-w-0 pr-2">
+        {track.source === 'Local' || (!track.albumId && !track.externalAlbumId) ? (
+          <span className="truncate max-w-full inline-block align-bottom">{track.album}</span>
+        ) : (
+          <button
+            onClick={e => { e.stopPropagation(); onOpenAlbum(track); }}
+            onDoubleClick={e => e.stopPropagation()}
+            className="hover:text-[var(--text-primary)] transition-colors truncate max-w-full inline-block align-bottom text-left cursor-pointer"
+          >
+            {track.album}
+          </button>
+        )}
       </div>
 
       {/* Like heart */}
@@ -164,6 +175,7 @@ const TrackRow = React.memo(function TrackRow({
         {track.source !== 'Local' && (
           <button
             onClick={() => onToggleLike(track)}
+            onDoubleClick={e => e.stopPropagation()}
             className={`w-7 h-7 rounded-lg flex items-center justify-center active:scale-90 transition-transform cursor-pointer ${
               track.isLiked
                 ? 'opacity-100'

@@ -84,8 +84,13 @@ internal static partial class Program
                     });
                     using var netease = Client(handler);
                     netease.CurrentUser.UserId = 1;
-                    Check(await netease.AddTrackToPlaylistAsync(42, 7) == expected, $"playlist result {code}");
-                    Check(paths.Count == 1 && paths[0].EndsWith("/playlist/manipulate/tracks"), "one playlist write");
+                    JsonElement submitted = default;
+        netease.RequestPayloadObserver = (_, body) => submitted = body;
+        Check(await netease.AddTrackToPlaylistAsync(42, 7) == expected, $"playlist result {code}");
+                    Check(paths.SequenceEqual(["/weapi/playlist/manipulate/tracks"]), "one playlist write");
+        Check(submitted.GetProperty("op").GetString() == "add" &&
+              submitted.GetProperty("pid").GetInt64() == 42 &&
+              submitted.GetProperty("trackIds").GetString() == "[7]", "add payload");
                 }
             });
 
@@ -926,11 +931,11 @@ internal static partial class Program
             using var client = new NeteaseApiClient(handler, audioPolicy: harness.Policy);
             var directory = AppSettingsService.ActiveAudioTempCacheDir;
             await Throws<OperationCanceledException>(() => client.DownloadAudioToTempFileAsync("http://m801.music.126.net/audio", 919191, cancellation.Token));
-            Check(!Directory.GetFiles(directory, "stream_919191_*").Any(), "cancelled download left a file");
+            Check(!Directory.GetFiles(Path.Combine(directory, "PureTune.Netease.Streams.v1"), "stream_919191_*").Any(), "cancelled download left a file");
             var truncated = new AudioHarness(index => "HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\nsong");
             using var broken = new NeteaseApiClient(new Fake((request, body, ct) => Task.FromResult(Json(Empty))), audioPolicy: truncated.Policy);
             Check(await broken.DownloadAudioToTempFileAsync("http://m801.music.126.net/audio", 919192) == null &&
-                !Directory.GetFiles(directory, "stream_919192_*").Any(), "partial download left a file");
+                !Directory.GetFiles(Path.Combine(directory, "PureTune.Netease.Streams.v1"), "stream_919192_*").Any(), "partial download left a file");
         });
     }
 

@@ -31,6 +31,8 @@ function PaneGlyph({ name }: { name: string }) {
 }
 interface SidebarProps {
   expanded: boolean;
+  hoverExpandEnabled: boolean;
+  suppressHover?: boolean;
   searchRequest: number;
   onToggleExpanded: (next?: boolean) => void;
   route: RouteView;
@@ -51,7 +53,9 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = React.memo(({
-  expanded,
+  expanded: pinnedExpanded,
+  hoverExpandEnabled,
+  suppressHover = false,
   searchRequest,
   onToggleExpanded,
   route,
@@ -90,8 +94,87 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       return next;
     });
   };
+  const [hoverExpanded, setHoverExpanded] = useState(false);
+  const expanded = pinnedExpanded || hoverExpanded;
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const pointerInsideRef = useRef(false);
+  const suppressUntilRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const suggestSeqRef = useRef(0);
+
+  const clearHoverTimers = () => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!hoverExpandEnabled || suppressHover) {
+      clearHoverTimers();
+      setHoverExpanded(false);
+    }
+  }, [hoverExpandEnabled, suppressHover]);
+
+  useEffect(() => {
+    if (pinnedExpanded) {
+      clearHoverTimers();
+      setHoverExpanded(false);
+    }
+  }, [pinnedExpanded]);
+
+  useEffect(() => {
+    if (!searchFocused && hoverExpanded && !pointerInsideRef.current) {
+      clearHoverTimers();
+      hoverCloseTimerRef.current = window.setTimeout(() => {
+        hoverCloseTimerRef.current = null;
+        if (!pointerInsideRef.current) setHoverExpanded(false);
+      }, 260);
+    }
+  }, [searchFocused, hoverExpanded]);
+
+  useEffect(() => clearHoverTimers, []);
+
+  const handlePointerEnterSidebar = () => {
+    pointerInsideRef.current = true;
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    if (!hoverExpandEnabled || suppressHover || pinnedExpanded || hoverExpanded) return;
+    if (performance.now() < suppressUntilRef.current) return;
+    if (hoverOpenTimerRef.current !== null) window.clearTimeout(hoverOpenTimerRef.current);
+    hoverOpenTimerRef.current = window.setTimeout(() => {
+      hoverOpenTimerRef.current = null;
+      if (pointerInsideRef.current && !suppressHover) setHoverExpanded(true);
+    }, 200);
+  };
+
+  const handlePointerLeaveSidebar = () => {
+    pointerInsideRef.current = false;
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (!hoverExpanded || searchFocused) return;
+    if (hoverCloseTimerRef.current !== null) window.clearTimeout(hoverCloseTimerRef.current);
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      if (!pointerInsideRef.current) setHoverExpanded(false);
+    }, 280);
+  };
+
+  const closeSidebarAll = (suppressMs = 500) => {
+    suppressUntilRef.current = performance.now() + suppressMs;
+    clearHoverTimers();
+    setHoverExpanded(false);
+    if (pinnedExpanded) onToggleExpanded(false);
+  };
 
   useEffect(() => {
     if (!expanded) {
@@ -158,30 +241,34 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && searchText.trim()) {
       onSearchSubmit(searchText.trim());
-      onToggleExpanded(false);
+      setSearchFocused(false);
+      closeSidebarAll();
     } else if (e.key === 'Escape') {
-      onToggleExpanded(false);
+      setSearchFocused(false);
+      closeSidebarAll();
     }
   };
 
   const navClick = (fn: () => void) => {
     fn();
-    if (expanded) onToggleExpanded(false);
+    if (expanded) closeSidebarAll();
   };
 
   const pillWidth = expanded ? 244 : 44;
 
   return (
     <>
-      {/* Backdrop when drawer expanded */}
+      {/* Backdrop only when manually pinned expanded (hover-expand floats cleanly without dimming canvas) */}
       <div
-        onClick={() => onToggleExpanded(false)}
+        onClick={() => closeSidebarAll(300)}
         className={`fixed inset-0 z-30 transition-opacity duration-200 ${
-          expanded ? 'opacity-100 pointer-events-auto bg-black/25' : 'opacity-0 pointer-events-none'
+          pinnedExpanded ? 'opacity-100 pointer-events-auto bg-black/25' : 'opacity-0 pointer-events-none'
         }`}
       />
 
       <aside
+        onMouseEnter={handlePointerEnterSidebar}
+        onMouseLeave={handlePointerLeaveSidebar}
         style={{
           width: expanded ? 268 : 68,
           borderRadius: '0 10px 10px 0',
@@ -197,7 +284,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         <div className="w-[268px] h-full flex flex-col pt-3">
           <div className="flex h-[34px] shrink-0 items-center pl-[18px] pr-[10px] mb-[10px]">
             <button
-              onClick={() => onToggleExpanded()}
+              onClick={() => {
+                if (expanded) closeSidebarAll(600);
+                else onToggleExpanded(true);
+              }}
               title="展开 / 收起侧边栏"
               aria-expanded={expanded}
               aria-label="展开 / 收起侧边栏"
@@ -727,6 +817,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         suggestData &&
         (suggestData.keywords.length > 0 || suggestData.artists.length > 0 || suggestData.songs.length > 0) && (
           <div
+            onMouseEnter={handlePointerEnterSidebar}
+            onMouseLeave={handlePointerLeaveSidebar}
             style={{
               background: 'var(--panel-bg, var(--bg-modal))',
               border: '1px solid var(--border-strong)',
@@ -742,7 +834,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   setSearchText(kw);
                   setSearchFocused(false);
                   onSearchSubmit(kw);
-                  onToggleExpanded(false);
+                  closeSidebarAll();
                 }}
                 className="w-full px-2.5 py-[7px] rounded-lg flex items-center gap-2 text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] text-left cursor-pointer transition-colors"
               >
@@ -766,7 +858,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         name: ar.name,
                         source: ar.source,
                       });
-                      onToggleExpanded(false);
+                      closeSidebarAll();
                     }}
                     className="w-full px-2 py-1.5 rounded-lg flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-left cursor-pointer transition-colors"
                   >
@@ -804,7 +896,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         e.preventDefault();
                         setSearchFocused(false);
                         onPlaySingleTrack(s);
-                        onToggleExpanded(false);
+                        closeSidebarAll();
                       }}
                       className="w-full px-2 py-1.5 rounded-lg flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-left cursor-pointer transition-colors group"
                     >

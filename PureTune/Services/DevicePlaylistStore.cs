@@ -61,7 +61,24 @@ internal sealed class DevicePlaylistStore(string directory)
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
-    internal Entry Create(string name)
+    // 不锁会被原子替换的 JSON 本身。每个规范化路径在同一 Windows 会话内共用一把命名锁。
+    private T WithLock<T>(string file, Func<T> action)
+    {
+        var path = Path.GetFullPath(file).ToUpperInvariant();
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(path));
+        using var mutex = new Mutex(false, "PureTune.Playlist." + Convert.ToHexString(hash));
+        try
+        {
+            if (!mutex.WaitOne(TimeSpan.FromSeconds(3))) throw new IOException("歌单正忙，请稍后重试");
+        }
+        catch (AbandonedMutexException) { /* 已取得锁，仍需完整验证文件 */ }
+        try { return action(); }
+        finally { mutex.ReleaseMutex(); }
+    }
+
+    internal Entry Create(string name) => WithLock(directory, () => CreateLocked(name));
+
+    private Entry CreateLocked(string name)
     {
         if (string.IsNullOrWhiteSpace(name) || Lists().Any(x => x.Name == name.Trim()))
             throw new InvalidOperationException("本机歌单名为空或已存在");
@@ -70,12 +87,13 @@ internal sealed class DevicePlaylistStore(string directory)
         return item;
     }
 
-    internal void Delete(string key)
+    internal void Delete(string key) => WithLock(FileName(key), () =>
     {
         if (!key.StartsWith("device_", StringComparison.Ordinal)) throw new InvalidOperationException();
         Read(key);
         File.Delete(FileName(key));
-    }
+        return true;
+    });
 
     private static bool Valid(TrackItem t) => t.Source switch
     {
@@ -85,7 +103,10 @@ internal sealed class DevicePlaylistStore(string directory)
         _ => false
     };
 
-    internal bool Change(string key, TrackItem song, bool add)
+    internal bool Change(string key, TrackItem song, bool add) =>
+        WithLock(FileName(key), () => ChangeLocked(key, song, add));
+
+    private bool ChangeLocked(string key, TrackItem song, bool add)
     {
         if (!Valid(song) || (!key.StartsWith("device_", StringComparison.Ordinal) &&
             !(key.StartsWith("extra_QQ_", StringComparison.Ordinal) && song.Source == MusicSource.Netease) &&
