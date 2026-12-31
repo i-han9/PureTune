@@ -31,23 +31,37 @@ try
         [1, 0, 1, 0, .. Le(8000), .. Le(8000), 1, 0, 8, 0]), .. info,
         .. Chunk("id3 ", tag), .. Chunk("data", new byte[8000])]);
     Check("wav", Wave(id3));
+    var utf = info;
+    info = Chunk("LIST", [.. "INFO"u8, .. Chunk("INAM", Encoding.GetEncoding(936).GetBytes("录音"))]);
+    Require(Read("wav", Wave(id3))?.Title == "录音", "legacy INFO");
+    info = utf;
     Require(Read("mp3", id3)?.Picture?.SequenceEqual(png) == true, "MP3 picture unchanged");
     Require(Read("wav", Wave(id3[..20])) is { Title: "甲", Picture: null, DurationMs: 1000 }, "bounded WAV ID3");
 
     // ISO audio track and iTunes-style title, ensemble, album and artwork.
     byte[] Item(string key, byte[] data) => Box(key, Box("data", [.. new byte[8], .. data]));
-    byte[] M4a(string codec)
+    byte[] M4a(string codec, byte[]? extra = null, byte[]? edits = null, byte[]? mdhd = null)
     {
         byte[] media = Box("mdia", [.. Box("hdlr", [.. new byte[8], .. "soun"u8]),
-            .. Box("mdhd", [.. new byte[12], .. Be(48000), .. Be(48000)]),
-            .. Box("minf", Box("stbl", Box("stsd", [.. new byte[4], .. Be(1), .. Box(codec, [])])))]);
+            .. Box("mdhd", mdhd ?? [.. new byte[12], .. Be(48000), .. Be(48000)]),
+            .. Box("minf", Box("stbl", Box("stsd", [.. new byte[4], .. Be(1), .. Box(codec, [.. new byte[6], 0, 1, .. new byte[8], 0, 2, 0, 16, 0, 0, 0, 0, 187, 128, 0, 0, .. Box(codec == "mp4a" ? "esds" : "alac", new byte[12])])])))]);
         byte[] list = Box("ilst", [.. Item("©nam", "甲"u8.ToArray()), .. Item("aART", "合辑"u8.ToArray()),
             .. Item("©ART", "乙"u8.ToArray()), .. Item("©alb", "丙"u8.ToArray()), .. Item("covr", png)]);
-        return [.. Box("mdat", [0]), .. Box("moov", [.. Box("trak", media),
+        return [.. Box("mdat", [0]), .. Box("moov", [.. Box("trak", [.. media, .. (edits ?? [])]), .. (extra ?? []),
             .. Box("udta", Box("meta", [.. new byte[4], .. list]))])];
     }
     Check("m4a", M4a("mp4a"));
     Check("m4a", M4a("alac"));
+    var edit = Box("edts", Box("elst", [.. Be(0), .. Be(2), .. Be(100), .. Be(-1), .. Be(65536),
+        .. Be(500), .. Be(1000), .. Be(65536)]));
+    Require(Read("m4a", M4a("mp4a", Box("mvhd", [.. new byte[12], .. Be(1000), .. Be(900)]), edit))
+        ?.DurationMs == 600, "edit list uses movie ticks");
+    Require(Read("m4a", M4a("mp4a", mdhd: [1, .. new byte[19], .. Be(1000), .. Be(0), .. Be(-1)]))
+        is { Title: "甲", DurationMs: 4294967295 }, "64-bit media duration");
+    Check("m4a", M4a("mp4a", Box("meta", [.. Be(0), .. Be(int.MaxValue), .. "ilst"u8])));
+    var large = Box("meta", [.. Be(0), .. Box("ilst", Box("free", new byte[1024 * 1024]))]);
+    Require(Read("m4a", M4a("mp4a", Enumerable.Repeat(large, 32).SelectMany(b => b).ToArray()))
+        is { Title.Length: 0, DurationMs: 1000 }, "aggregate ilst budget");
     Require(Read("m4a", M4a("enca")) == null, "unsupported codec");
     Require(Read("m4a", [.. Be(int.MaxValue), .. "moov"u8, .. new byte[16]]) == null, "invalid atom");
 
@@ -63,6 +77,13 @@ try
         return [.. Page(0, 2, 0, head), .. Page(1, 0, -1, comment[..255]),
             .. Page(2, 1, 0, comment[255..]), .. Page(3, 4, opus ? 48312 : 44100, [0])];
     }
+    var first = Ogg(true, "COVERART=" + Convert.ToBase64String(png));
+    var second = Ogg(false, "COVERART=invalid!");
+    for (int pos = 0; pos < second.Length; pos += 28 + second[pos + 27]) second[pos + 14] = 43;
+    Require(Read("ogg", [.. first, .. second]) is { Title: "甲", DurationMs: 2000 }, "chained Opus/Vorbis");
+    var other = Page(0, 2, 0, [1, 2, 3]);
+    other[14] = 44;
+    Check("opus", [.. first[..330], .. other, .. first[330..]], "乙 / 丁");
     Check("ogg", Ogg(false, "COVERART=" + Convert.ToBase64String(png)), "乙 / 丁");
     Check("opus", Ogg(true, "METADATA_BLOCK_PICTURE=" + Convert.ToBase64String(picture)), "乙 / 丁");
     Require(Read("opus", Ogg(true, "COVERART=invalid!")) is { Title: "甲", Picture: null }, "bad picture");

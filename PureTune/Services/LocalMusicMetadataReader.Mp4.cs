@@ -31,79 +31,72 @@ internal static partial class LocalMusicMetadataReader
         }
     }
 
-    private static LocalMusicMetadata ReadMp4(FileStream file)
+    private static (uint Scale, ulong Ticks) Timing(FileStream file, Box box)
     {
-        var result = new LocalMusicMetadata();
-        var top = Children(file, 0, file.Length).ToArray();
-        Require(top.Any(b => b.Type == "mdat" && b.End > b.Start));
-        var movie = top.FirstOrDefault(b => b.Type == "moov");
-        Require(movie.End != 0);
-        var contents = Children(file, movie.Start, movie.End).ToArray();
-        foreach (var track in contents.Where(b => b.Type == "trak"))
+        if (box.End - box.Start < 20) return default;
+        var bytes = ReadAt(file, box.Start, (int)Math.Min(32, box.End - box.Start));
+        if (bytes[0] > 1 || (bytes[0] == 1 && bytes.Length < 32)) return default;
+        bool wide = bytes[0] == 1;
+        ulong ticks = wide ? BinaryPrimitives.ReadUInt64BigEndian(bytes.AsSpan(24)) : Be32(bytes, 16);
+        return (Be32(bytes, wide ? 20 : 12), ticks == (wide ? ulong.MaxValue : uint.MaxValue) ? 0 : ticks);
+    }
+
+    // elst 的 segment_duration 使用电影时间基，空编辑也计入呈现时长。
+    private static ulong PresentationTicks(FileStream file, Box edits)
+    {
+        var list = Children(file, edits.Start, edits.End).FirstOrDefault(b => b.Type == "elst");
+        if (list.End - list.Start < 8) return 0;
+        var header = ReadAt(file, list.Start, 8);
+        int stride = header[0] == 1 ? 20 : 12;
+        uint count = Be32(header, 4);
+        if (header[0] > 1 || count > 4096 || count > (list.End - list.Start - 8) / stride) return 0;
+        var rows = ReadAt(file, list.Start + 8, (int)count * stride);
+        ulong sum = 0;
+        for (int pos = 0; pos < rows.Length; pos += stride)
         {
-            var media = Children(file, track.Start, track.End).FirstOrDefault(b => b.Type == "mdia");
+            ulong duration = stride == 20 ? BinaryPrimitives.ReadUInt64BigEndian(rows.AsSpan(pos)) : Be32(rows, pos);
+            if (duration > ulong.MaxValue - sum) return 0;
+            sum += duration;
+        }
+        return sum;
+    }
+
+    private static bool ApplyAudioTrackTiming(FileStream file, LocalMusicMetadata result)
+    {
+        var movie = Children(file, 0, file.Length).First(b => b.Type == "moov");
+        var contents = Children(file, movie.Start, movie.End).ToArray();
+        var movieTime = Timing(file, contents.FirstOrDefault(b => b.Type == "mvhd"));
+        bool encryptedOnly = false;
+        foreach (var track in contents.Where(b => b.Type == "trak").Take(128))
+        {
+            var parts = Children(file, track.Start, track.End).ToArray();
+            var media = parts.FirstOrDefault(b => b.Type == "mdia");
             var fields = Children(file, media.Start, media.End).ToArray();
             var handler = fields.FirstOrDefault(b => b.Type == "hdlr");
             if (handler.End - handler.Start < 12 || !Is(ReadAt(file, handler.Start + 8, 4), 0, "soun")) continue;
             var info = fields.FirstOrDefault(b => b.Type == "minf");
             var table = Children(file, info.Start, info.End).FirstOrDefault(b => b.Type == "stbl");
             var codec = Children(file, table.Start, table.End).FirstOrDefault(b => b.Type == "stsd");
-            if (!Children(file, codec.Start + 8, codec.End).Any(b => b.Type is "alac" or "mp4a")) continue;
-            var timing = fields.FirstOrDefault(b => b.Type == "mdhd");
-            Require(timing.End - timing.Start >= 20);
-            bool extended = ReadAt(file, timing.Start, 1)[0] == 1;
-            int offset = extended ? 20 : 12;
-            int length = extended ? 12 : 8;
-            Require(timing.End - timing.Start >= offset + length);
-            var duration = ReadAt(file, timing.Start + offset, length);
-            uint scale = Be32(duration, 0);
-            long ticks = extended ? BinaryPrimitives.ReadInt64BigEndian(duration.AsSpan(4)) : Be32(duration, 4);
-            Require(scale != 0 && ticks > 0 && ticks != uint.MaxValue);
-            result.DurationMs = Milliseconds(ticks, scale);
-            Require(result.DurationMs <= TimeSpan.MaxValue.TotalMilliseconds);
-            break;
-        }
-        Require(result.DurationMs > 0);
-        try
-        {
-            foreach (var box in contents)
+            // 只跳过 stsd 的版本/标记和条目数。条目内的音频固定字段不当作子盒遍历。
+            var entries = Children(file, codec.Start + 8, codec.End).ToArray();
+            if (!entries.Any(b => b.Type is "alac" or "mp4a"))
             {
-                if (box.Type == "meta") ReadAppleTags(file, box, result);
-                if (box.Type != "udta") continue;
-                foreach (var meta in Children(file, box.Start, box.End).Where(b => b.Type == "meta"))
-                    ReadAppleTags(file, meta, result);
+                encryptedOnly |= entries.Any(b => b.Type == "enca");
+                continue;
             }
-        }
-        catch (InvalidDataException) { } // A damaged optional tag should not hide playable audio.
-        return result;
-    }
 
-    private static void ReadAppleTags(FileStream file, Box meta, LocalMusicMetadata result)
-    {
-        var list = Children(file, meta.Start + 4, meta.End).FirstOrDefault(b => b.Type == "ilst");
-        long bytesRead = 0;
-        foreach (var tag in Children(file, list.Start, list.End))
-        {
-            if (tag.Type is not ("©nam" or "©ART" or "aART" or "©alb" or "covr")) continue;
-            if (tag.Type == "covr" && result.Picture != null) continue;
-            var item = Children(file, tag.Start, tag.End).FirstOrDefault(b => b.Type == "data");
-            long size = item.End - item.Start - 8;
-            if (size <= 0 || size > (tag.Type == "covr" ? MaxTagBytes : 65536)) continue;
-            if ((bytesRead += size) > MaxTagBytes + MaxCommentBytes) break;
-            var bytes = ReadAt(file, item.Start + 8, (int)size);
-            if (tag.Type == "covr") { SetPicture(bytes, true, result); continue; }
-            var encoding = Be32(ReadAt(file, item.Start, 4), 0) == 2 ? Encoding.BigEndianUnicode : Encoding.UTF8;
-            string text = encoding.GetString(bytes).Trim('\0', '\ufeff', ' ');
-            if (text.Length == 0) continue;
-            switch (tag.Type)
+            var time = Timing(file, fields.FirstOrDefault(b => b.Type == "mdhd"));
+            var edits = parts.FirstOrDefault(b => b.Type == "edts");
+            if (edits.End != 0)
             {
-                case "©nam": result.Title = text; break;
-                case "©ART": result.Artist = text; break;
-                case "aART":
-                    if (result.Artist.Length == 0) result.Artist = text;
-                    break;
-                case "©alb": result.Album = text; break;
+                ulong ticks = PresentationTicks(file, edits);
+                time = ticks > 0 && movieTime.Scale > 0 ? (movieTime.Scale, ticks) : movieTime;
             }
+            if (time.Scale > 0 && time.Ticks > 0 && time.Ticks * 1000d / time.Scale <= TimeSpan.MaxValue.TotalMilliseconds)
+                result.DurationMs = Milliseconds(time.Ticks, time.Scale);
+            else if (edits.End != 0) result.DurationMs = 0; // 无法确定剪辑时长，交由播放引擎探测。
+            return true;
         }
+        return !encryptedOnly;
     }
 }

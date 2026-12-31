@@ -129,23 +129,88 @@ public sealed class LocalMusicService
         return tracks;
     }
 
-    public static List<LyricLine> TryLoadLocalLyrics(string audioPath)
+    public static List<LyricLine> TryLoadLocalLyrics(string audioPath, long durationMs = 0)
     {
         if (string.IsNullOrWhiteSpace(audioPath))
             return [];
+
+        List<LyricLine>? plainFallback = null;
+
+        // 1. 优先查找同目录及 Lyrics/lrc 子目录的外挂 .lrc 文件（自动识别 UTF-8 / UTF-16 / GB18030）
+        foreach (string lrcPath in EnumerateCandidateLrcPaths(audioPath))
+        {
+            try
+            {
+                if (!File.Exists(lrcPath)) continue;
+                string raw = LocalMusicMetadataReader.ReadTextWithAutoEncoding(lrcPath);
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+
+                var parsed = LrcParser.Parse(raw, durationMs: durationMs);
+                if (parsed.Count == 0) continue;
+
+                // 如果外挂歌词有真实时间轴，直接使用；纯文本则先记为候选，看看音频内嵌是否带时间轴
+                if (LooksTimedLyrics(raw))
+                    return parsed;
+                plainFallback ??= parsed;
+            }
+            catch { }
+        }
+
+        // 2. 读取音频文件内嵌歌词（MP3 USLT/SYLT、FLAC/OGG/Opus LYRICS/UNSYNCEDLYRICS、M4A ©lyr、WAV ID3、WMA WM/Lyrics）
         try
         {
-            string lrcPath = Path.ChangeExtension(audioPath, ".lrc");
-            if (!File.Exists(lrcPath))
-                return [];
-            string raw = File.ReadAllText(lrcPath, Encoding.UTF8);
-            return LrcParser.Parse(raw);
+            var meta = LocalMusicMetadataReader.TryRead(audioPath, includePicture: false, includeLyrics: true);
+            if (!string.IsNullOrWhiteSpace(meta?.Lyrics))
+            {
+                var embedded = LrcParser.Parse(meta.Lyrics, durationMs: durationMs > 0 ? durationMs : meta.DurationMs);
+                if (embedded.Count > 0)
+                    return embedded;
+            }
         }
-        catch
+        catch { }
+
+        return plainFallback ?? [];
+    }
+
+    private static IEnumerable<string> EnumerateCandidateLrcPaths(string audioPath)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        static IEnumerable<string> YieldIfUnique(string? candidate, HashSet<string> seenSet)
         {
-            return [];
+            if (!string.IsNullOrWhiteSpace(candidate) && seenSet.Add(candidate))
+                yield return candidate;
+        }
+
+        // 最常见：<音频同名>.lrc
+        foreach (var p in YieldIfUnique(Path.ChangeExtension(audioPath, ".lrc"), seen)) yield return p;
+        // 兼容：<完整文件名>.lrc（如 song.flac.lrc）
+        foreach (var p in YieldIfUnique(audioPath + ".lrc", seen)) yield return p;
+
+        string? dir = Path.GetDirectoryName(audioPath);
+        string stem = Path.GetFileNameWithoutExtension(audioPath);
+        if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(stem))
+            yield break;
+
+        // 常见歌词子目录
+        foreach (var sub in new[] { "Lyrics", "lyrics", "lrc", "LRC", "lyric" })
+        {
+            foreach (var p in YieldIfUnique(Path.Combine(dir, sub, stem + ".lrc"), seen)) yield return p;
+        }
+
+        // 若文件名带 "歌手 - 歌名" 或 "01. 歌名"，顺带尝试纯歌名匹配
+        int dash = stem.IndexOf(" - ", StringComparison.Ordinal);
+        if (dash > 0 && dash + 3 < stem.Length)
+        {
+            string titlePart = stem[(dash + 3)..].Trim();
+            string artistPart = stem[..dash].Trim();
+            foreach (var p in YieldIfUnique(Path.Combine(dir, titlePart + ".lrc"), seen)) yield return p;
+            foreach (var p in YieldIfUnique(Path.Combine(dir, $"{titlePart} - {artistPart}.lrc"), seen)) yield return p;
         }
     }
+
+    private static bool LooksTimedLyrics(string raw) =>
+        raw.Contains('[') && raw.Contains(']') && (raw.Contains(':') || raw.Contains(','));
 
     private static TrackItem CreateTrackItem(string path, int index)
     {
@@ -162,11 +227,12 @@ public sealed class LocalMusicService
 
         string? parentDir = Path.GetFileName(Path.GetDirectoryName(path));
         string album = string.IsNullOrWhiteSpace(parentDir) ? "本地曲库" : parentDir;
-        var metadata = LocalMusicMetadataReader.TryRead(path);
+        var metadata = LocalMusicMetadataReader.TryRead(path, includePicture: false, includeLyrics: false);
         if (!string.IsNullOrWhiteSpace(metadata?.Title)) title = metadata.Title;
         if (!string.IsNullOrWhiteSpace(metadata?.Artist)) artist = metadata.Artist;
         if (!string.IsNullOrWhiteSpace(metadata?.Album)) album = metadata.Album;
         long durationMs = metadata?.DurationMs > 0 ? metadata.DurationMs : ProbeDurationMs(path);
+        bool hasCover = LocalMusicMetadataReader.HasAnyCover(path, metadata);
 
         return new TrackItem
         {
@@ -177,7 +243,7 @@ public sealed class LocalMusicService
             Name = title,
             Artists = artist,
             Album = album,
-            CoverUrl = ImageCacheService.CacheEmbeddedCover(metadata?.Picture),
+            CoverUrl = hasCover ? $"embedded:{path}" : string.Empty,
             DurationMs = durationMs
         };
     }

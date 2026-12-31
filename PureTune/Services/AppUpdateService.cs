@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 
 namespace CloudLitePlayer.Services;
@@ -23,7 +25,7 @@ public sealed record UpdateDownloadProgress(
     string SourceLabel);
 
 /// <summary>
-/// 检查 GitHub 仓库（i-han9/PureTune）最新 Release，支持一键下载并自动替换重启。
+/// 检查 GitHub 仓库（i-han9/PureTune）最新 Release，支持一键下载（ZIP 便携包 / EXE 单文件）并自动覆盖重启。
 /// </summary>
 public static class AppUpdateService
 {
@@ -80,7 +82,9 @@ public static class AppUpdateService
 
         if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
         {
-            // 优先匹配可直接覆盖运行的 .exe 单文件包，其次 .zip
+            bool isMultiFileInstall = Directory.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot"));
+            int bestScore = -1;
+
             foreach (var asset in assetsEl.EnumerateArray())
             {
                 string name = asset.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? string.Empty) : string.Empty;
@@ -88,15 +92,11 @@ public static class AppUpdateService
                 long sz = asset.TryGetProperty("size", out var sEl) && sEl.TryGetInt64(out var parsedSz) ? parsedSz : 0;
 
                 if (string.IsNullOrWhiteSpace(dl)) continue;
-                if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+
+                int score = ScoreAsset(name, isMultiFileInstall);
+                if (score > bestScore)
                 {
-                    downloadUrl = dl;
-                    assetName = name;
-                    assetSize = sz;
-                    break;
-                }
-                if (downloadUrl == null && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-                {
+                    bestScore = score;
                     downloadUrl = dl;
                     assetName = name;
                     assetSize = sz;
@@ -113,6 +113,31 @@ public static class AppUpdateService
             downloadUrl,
             assetName,
             assetSize);
+    }
+
+    private static int ScoreAsset(string name, bool preferZip)
+    {
+        bool isZip = name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+        bool isExe = name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+        if (!isZip && !isExe) return -1;
+
+        bool isPortable = name.Contains("Portable", StringComparison.OrdinalIgnoreCase);
+        bool isLite = name.Contains("Lite", StringComparison.OrdinalIgnoreCase);
+
+        if (preferZip)
+        {
+            if (isZip && isPortable && !isLite) return 100;
+            if (isZip && !isLite) return 90;
+            if (isZip) return 80;
+            return 50;
+        }
+        else
+        {
+            if (isExe) return 100;
+            if (isZip && isPortable && !isLite) return 90;
+            if (isZip && !isLite) return 80;
+            return 70;
+        }
     }
 
     public static bool IsNewerVersion(string remoteVersion, string localVersion)
@@ -160,7 +185,8 @@ public static class AppUpdateService
         string updateDir = Path.Combine(Path.GetTempPath(), "PureTune_Update");
         Directory.CreateDirectory(updateDir);
         string safeName = Path.GetFileName(fileName);
-        if (string.IsNullOrWhiteSpace(safeName)) safeName = "PureTune_update.exe";
+        if (string.IsNullOrWhiteSpace(safeName))
+            safeName = downloadUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? "PureTune_update.zip" : "PureTune_update.exe";
         string destPath = Path.Combine(updateDir, safeName);
         string tmpPath = destPath + ".downloading";
 
@@ -203,7 +229,7 @@ public static class AppUpdateService
                     while (true)
                     {
                         using var chunkCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        chunkCts.CancelAfter(TimeSpan.FromSeconds(15));
+                        chunkCts.CancelAfter(TimeSpan.FromSeconds(20));
                         int read = await src.ReadAsync(buffer, chunkCts.Token);
                         if (read <= 0)
                             break;
@@ -240,6 +266,22 @@ public static class AppUpdateService
                     if (header[0] != (byte)'M' || header[1] != (byte)'Z')
                         throw new InvalidDataException("下载文件不是有效的可执行程序");
                 }
+                else if (destPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (fi.Length < 1024 * 1024)
+                        throw new InvalidDataException("下载的压缩包体积异常");
+                    byte[] header = new byte[4];
+                    using (var fs = File.OpenRead(tmpPath))
+                        _ = fs.Read(header, 0, 4);
+                    if (header[0] != 0x50 || header[1] != 0x4B || header[2] != 0x03 || header[3] != 0x04)
+                        throw new InvalidDataException("下载文件不是有效的 ZIP 压缩包");
+
+                    using var zip = ZipFile.OpenRead(tmpPath);
+                    bool hasExe = zip.Entries.Any(e =>
+                        string.Equals(Path.GetFileName(e.FullName), "PureTune.exe", StringComparison.OrdinalIgnoreCase));
+                    if (!hasExe)
+                        throw new InvalidDataException("更新压缩包中未找到 PureTune.exe");
+                }
 
                 File.Move(tmpPath, destPath, overwrite: true);
                 return destPath;
@@ -260,49 +302,180 @@ public static class AppUpdateService
     }
 
     /// <summary>
-    /// 启动独立更新批处理：等待当前进程退出 -> 覆盖原 exe -> 自动重启新版本并清理临时脚本。
+    /// 准备并启动独立覆盖更新批处理：
+    /// - 对于 .zip 便携包：先在退出前解压到临时目录并校验 PureTune.exe，再由后台脚本等待进程退出 → 清理旧 wwwroot/assets → robocopy 覆盖整个程序目录 → 自动重启 → 清理临时文件；
+    /// - 对于 .exe 单文件包：等待进程退出 → 覆盖原 exe → 自动重启 → 清理临时文件。
+    /// 用户的登录态、设置和本地曲库均存于 %AppData%\CloudLitePlayer，覆盖安装不会丢失任何数据。
     /// </summary>
-    public static bool LaunchSelfReplaceAndRestart(string downloadedExePath)
+    public static bool LaunchSelfReplaceAndRestart(string downloadedAssetPath, out string? error)
     {
+        error = null;
         string? currentExe = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(currentExe) || !File.Exists(currentExe) || !File.Exists(downloadedExePath))
-            return false;
-
-        int pid = Environment.ProcessId;
-        string updateDir = Path.GetDirectoryName(downloadedExePath) ?? Path.GetTempPath();
-        string scriptPath = Path.Combine(updateDir, "apply_puretune_update.cmd");
-
-        string script = $"""
-            @echo off
-            chcp 65001 >nul
-            :waitloop
-            tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul
-            if not errorlevel 1 (
-                timeout /t 1 /nobreak >nul
-                goto waitloop
-            )
-            timeout /t 1 /nobreak >nul
-            copy /Y "{downloadedExePath}" "{currentExe}" >nul
-            if errorlevel 1 (
-                timeout /t 2 /nobreak >nul
-                copy /Y "{downloadedExePath}" "{currentExe}" >nul
-            )
-            start "" "{currentExe}"
-            del /F /Q "{downloadedExePath}" >nul 2>&1
-            del /F /Q "%~f0" >nul 2>&1
-            """;
-
-        File.WriteAllText(scriptPath, script, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-
-        var psi = new ProcessStartInfo
+        if (string.IsNullOrWhiteSpace(currentExe) || !File.Exists(currentExe) || !File.Exists(downloadedAssetPath))
         {
-            FileName = "cmd.exe",
-            Arguments = $"/C \"{scriptPath}\"",
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WindowStyle = ProcessWindowStyle.Hidden
-        };
-        Process.Start(psi);
-        return true;
+            error = "未找到当前程序路径或更新安装包";
+            return false;
+        }
+
+        string? installDirRaw = Path.GetDirectoryName(currentExe);
+        if (string.IsNullOrWhiteSpace(installDirRaw))
+        {
+            error = "无法确定当前程序安装目录";
+            return false;
+        }
+
+        string installDir = TrimTrailingSlash(installDirRaw);
+        int pid = Environment.ProcessId;
+        string updateDir = Path.GetDirectoryName(downloadedAssetPath) ?? Path.GetTempPath();
+        string scriptPath = Path.Combine(updateDir, "apply_puretune_update.cmd");
+        bool needsElevation = !CanWriteToDirectory(installDir);
+
+        string script;
+        if (downloadedAssetPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            string stageRoot = Path.Combine(updateDir, "stage_" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            try
+            {
+                if (Directory.Exists(stageRoot))
+                    Directory.Delete(stageRoot, recursive: true);
+                Directory.CreateDirectory(stageRoot);
+                ZipFile.ExtractToDirectory(downloadedAssetPath, stageRoot, overwriteFiles: true);
+            }
+            catch (Exception ex)
+            {
+                try { if (Directory.Exists(stageRoot)) Directory.Delete(stageRoot, recursive: true); } catch { }
+                error = $"解压更新包失败：{ex.Message}";
+                return false;
+            }
+
+            string? payloadDir = ResolveExtractedPayloadDir(stageRoot);
+            if (string.IsNullOrEmpty(payloadDir))
+            {
+                try { Directory.Delete(stageRoot, recursive: true); } catch { }
+                error = "解压后的更新包中未找到 PureTune.exe";
+                return false;
+            }
+
+            string cleanPayload = TrimTrailingSlash(payloadDir);
+            string cleanStageRoot = TrimTrailingSlash(stageRoot);
+            string targetExe = Path.Combine(installDir, "PureTune.exe");
+            string oldAssetsDir = Path.Combine(installDir, "wwwroot", "assets");
+
+            // 注意：robocopy 返回码 0~7 均为成功，>=8 表示失败；仅 /E 覆盖程序文件，不删除用户在同目录可能放的其他文件
+            script = $"""
+                @echo off
+                chcp 65001 >nul
+                set /a retries=0
+                :waitloop
+                tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul
+                if not errorlevel 1 (
+                    set /a retries+=1
+                    if %retries% GEQ 30 goto proceed
+                    timeout /t 1 /nobreak >nul
+                    goto waitloop
+                )
+                :proceed
+                timeout /t 2 /nobreak >nul
+                if exist "{oldAssetsDir}" rmdir /S /Q "{oldAssetsDir}" >nul 2>&1
+                robocopy "{cleanPayload}" "{installDir}" /E /R:6 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
+                if %ERRORLEVEL% GEQ 8 (
+                    timeout /t 2 /nobreak >nul
+                    robocopy "{cleanPayload}" "{installDir}" /E /R:6 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
+                )
+                start "" "{targetExe}"
+                rmdir /S /Q "{cleanStageRoot}" >nul 2>&1
+                del /F /Q "{downloadedAssetPath}" >nul 2>&1
+                del /F /Q "%~f0" >nul 2>&1
+                """;
+        }
+        else
+        {
+            script = $"""
+                @echo off
+                chcp 65001 >nul
+                set /a retries=0
+                :waitloop
+                tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul
+                if not errorlevel 1 (
+                    set /a retries+=1
+                    if %retries% GEQ 30 goto proceed
+                    timeout /t 1 /nobreak >nul
+                    goto waitloop
+                )
+                :proceed
+                timeout /t 1 /nobreak >nul
+                copy /Y "{downloadedAssetPath}" "{currentExe}" >nul
+                if errorlevel 1 (
+                    timeout /t 2 /nobreak >nul
+                    copy /Y "{downloadedAssetPath}" "{currentExe}" >nul
+                )
+                start "" "{currentExe}"
+                del /F /Q "{downloadedAssetPath}" >nul 2>&1
+                del /F /Q "%~f0" >nul 2>&1
+                """;
+        }
+
+        File.WriteAllText(scriptPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/C \"\"{scriptPath}\"\"",
+                UseShellExecute = needsElevation,
+                CreateNoWindow = !needsElevation,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                Verb = needsElevation ? "runas" : string.Empty
+            };
+            Process.Start(psi);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = needsElevation
+                ? $"程序所在目录需要管理员权限才能覆盖更新（{ex.Message}）"
+                : $"启动自动更新脚本失败：{ex.Message}";
+            return false;
+        }
+    }
+
+    public static bool LaunchSelfReplaceAndRestart(string downloadedAssetPath)
+        => LaunchSelfReplaceAndRestart(downloadedAssetPath, out _);
+
+    private static string? ResolveExtractedPayloadDir(string stageRoot)
+    {
+        if (File.Exists(Path.Combine(stageRoot, "PureTune.exe")))
+            return stageRoot;
+
+        foreach (var sub in Directory.EnumerateDirectories(stageRoot))
+        {
+            if (File.Exists(Path.Combine(sub, "PureTune.exe")))
+                return sub;
+        }
+        return null;
+    }
+
+    private static string TrimTrailingSlash(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return path;
+        if (path.Length <= 3 && path.EndsWith(":\\", StringComparison.Ordinal))
+            return path;
+        return path.TrimEnd('\\', '/');
+    }
+
+    private static bool CanWriteToDirectory(string dir)
+    {
+        try
+        {
+            string probe = Path.Combine(dir, $".pt_write_probe_{Environment.ProcessId}.tmp");
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }
