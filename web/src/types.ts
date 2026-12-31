@@ -5,6 +5,7 @@ export type TrackArtist = {id: number; externalId: string; name: string; source:
 export interface TrackItem {
   artistList?: TrackArtist[];
   id: number;
+  isSyntheticQqId?: boolean;
   cloudSongId: number;
   source: MusicSource;
   externalId: string;
@@ -107,6 +108,7 @@ export interface AppSettingsDto {
   coverAmbientOnHome: boolean;
   lyricsBackgroundStyle: string;
   enableLyricBlur: boolean;
+  hoverExpandSidebar?: boolean;
   enableCoverRhythm: boolean;
   enableLyricsVisualizer: boolean;
   showLyricsTranslation: boolean;
